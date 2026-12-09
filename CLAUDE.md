@@ -728,6 +728,10 @@ ones on 9 December 2026 (175 players; the 33 with no handicap were left).
 **The roll has its own column** in the in-app table, the desktop board's
 grid, the Excel export and the image (`drawColumns`): its start time at the
 head and ROLL written down one merged cell, as on the club's printed sheet.
+On a phone the captain sets the draw from that table: tapping any square
+opens a picker (Blue / White / Not playing, `cellPick` → `setChukkaCell`,
+the primitive the desktop grid uses), and the name column stays put while
+the chukkas scroll sideways.
 A captain can also **build a draw by hand** (`startManualDraw`): empty
 chukkas, timed like any draw, filled with the same add / move / swap tools
 (and the desktop board's drag and grid); either kind of draw can gain or lose
