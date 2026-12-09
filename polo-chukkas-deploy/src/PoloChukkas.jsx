@@ -1760,9 +1760,12 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
   const detailsFor = (who) => {
     const rec = who === 'me' ? null : teammates.find(t => t.id === who);
     const src = rec || myPlayer || auth.profile || {};
+    // The handicap for the day's ground: the arena one on an arena day.
+    const arenaA = isArenaGround(grounds[activeDay]) && (rec || myPlayer) ? (rec || myPlayer).arenaHandicap : null;
+    const h = arenaA !== null && arenaA !== undefined && arenaA !== '' && Number.isFinite(Number(arenaA)) ? arenaA : src.handicap;
     return {
       name: src.name || '',
-      handicap: src.handicap == null || src.handicap === '' ? '' : String(src.handicap),
+      handicap: h == null || h === '' ? '' : String(h),
       mobile: src.mobile || '',
     };
   };
@@ -2256,7 +2259,7 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
     const d = detailsFor(bookingFor);
     setName(d.name); setHandicap(d.handicap); setMobile(d.mobile);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [memberBooking, bookingFor, myPlayer && myPlayer.id, auth.profile && auth.profile.name, auth.user && auth.user.uid]);
+  }, [memberBooking, bookingFor, myPlayer && myPlayer.id, auth.profile && auth.profile.name, auth.user && auth.user.uid, activeDay, isArenaGround(grounds[activeDay])]);
 
   // A first sign-in by somebody the club has no record of: ask once for a
   // name and handicap, since that is what the chukka list needs. Anyone the
@@ -2835,12 +2838,58 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
     const a = rec && rec.arenaHandicap;
     return a === null || a === undefined || a === '' || !Number.isFinite(Number(a)) ? null : Number(a);
   };
-  // The handicap a roster entry plays off on that ground.
+  const numOrNull = (v) => (v === null || v === undefined || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
+  // A player record's handicap on one ground: the arena one where it has
+  // one, else the grass one.
+  const recordHandicapOn = (rec, arena) => {
+    if (!rec) return null;
+    const g = numOrNull(rec.handicap);
+    if (!arena) return g;
+    const a = arenaHcapOf(rec);
+    return a === null ? g : a;
+  };
+  // The handicap a roster entry plays off on that ground. An entry made on an
+  // arena day keeps the arena handicap it was put down at (`arenaHandicap`),
+  // as a grass entry keeps its `handicap`; older entries fall back to the
+  // player's record.
   const handicapOn = (entry, arena) => {
     if (!arena) return entry.handicap;
+    const own = numOrNull(entry.arenaHandicap);
+    if (own !== null) return own;
     const a = arenaHcapOf(recordForEntry(entry));
     return a === null ? entry.handicap : a;
   };
+  // An admin who changes a handicap while putting a player on a list is
+  // correcting the club's record, for that ground only: the arena handicap
+  // on the arena, the grass one anywhere else. Nothing happens for a name
+  // the player database does not know, or for a member booking.
+  const recordHandicapsFrom = (changes, next = playerDb) => {
+    if (!captainMode) return next;
+    let dirty = false;
+    const out = next.map(p => {
+      const c = changes.find(x => x.rec && x.rec.id === p.id);
+      if (!c) return p;
+      const h = numOrNull(c.handicap);
+      if (h === null || recordHandicapOn(p, c.arena) === h) return p;
+      dirty = true;
+      return { ...p, [c.arena ? 'arenaHandicap' : 'handicap']: h, updatedAt: Date.now() };
+    });
+    return dirty ? out : next;
+  };
+  const syncRecordHandicaps = (changes) => {
+    const out = recordHandicapsFrom(changes);
+    if (out !== playerDb) savePlayerDb(out);
+  };
+  // A tournament is on the arena when it falls in the arena season.
+  const fixtureOnArena = (fx) => !!fx && /-a$/.test(fixtureSeason(fx).key);
+  const recordByName = (name) => {
+    const q = String(name || '').trim().toLowerCase();
+    return q ? (playerDb.find(x => (x.name || '').trim().toLowerCase() === q) || null) : null;
+  };
+  // Squad rows → record changes, for a tournament on that fixture's ground.
+  const squadHandicapChanges = (fx, rows) => (rows || [])
+    .map(r => ({ rec: recordByName(r.name), handicap: r.handicap, arena: fixtureOnArena(fx) }))
+    .filter(c => c.rec);
   const groundHandicap = (entry, dk = activeDay) => handicapOn(entry, isArenaDay(dk));
   const withGroundHandicaps = (list, dk = activeDay) => {
     if (!isArenaDay(dk)) return list;
@@ -3685,7 +3734,10 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
   const fillFromMember = (m) => {
     setName(m.name);
     setMobile(m.mobile || '');
-    setHandicap(m.handicap == null ? '' : String(m.handicap));
+    // The handicap for the day's ground: the arena one on an arena day.
+    const rec = m.id ? playerDb.find(x => x.id === m.id) || m : recordByName(m.name) || m;
+    const h = recordHandicapOn(rec, isArenaDay());
+    setHandicap(h === null ? (m.handicap == null ? '' : String(m.handicap)) : String(h));
     // Availability is day-specific — it depends on that day's throw-in and
     // chukka times — so we deliberately do NOT carry it across sessions (same
     // reasoning as chukkas). Clear it; it defaults to this day's throw-in /
@@ -3735,6 +3787,28 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
   };
 
   // The roster / waiting-list entry for whoever is filling the form in.
+  // The player record the form is for, when there is one.
+  const signupRecord = (cleanedName) => {
+    if (memberBooking) return bookingFor === 'me' ? myPlayer : teammates.find(t => t.id === bookingFor) || null;
+    return recordByName(cleanedName);
+  };
+  // On an arena day the handicap in the form is the arena one: the entry
+  // keeps the grass one as `handicap`, and the arena one as `arenaHandicap`
+  // when it is not simply what the player's record says.
+  const signupHandicaps = (h, cleanedName) => {
+    if (!isArenaDay()) return { handicap: h };
+    const rec = signupRecord(cleanedName);
+    const grass = recordHandicapOn(rec, false);
+    return {
+      handicap: grass === null ? h : grass,
+      ...(rec && recordHandicapOn(rec, true) === h ? {} : { arenaHandicap: h }),
+    };
+  };
+  // The form's handicap, written back to the record by an admin.
+  const syncSignupHandicap = (h, cleanedName) => {
+    const rec = signupRecord(cleanedName);
+    if (rec) syncRecordHandicaps([{ rec, handicap: h, arena: isArenaDay() }]);
+  };
   const signupEntry = ({ h, c, cleanedName }) => ({
     id: Date.now(),
     // Who booked this, when sign-in is on: it lets a member take their own
@@ -3750,7 +3824,7 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
     bookedBy: memberBooking && bookingFor !== 'me' && myName ? myName : undefined,
     name: cleanedName,
     mobile: mobile.trim() || undefined,
-    handicap: h,
+    ...signupHandicaps(h, cleanedName),
     chukkas: c,
     // Stored as HH:MM string; empty = available from the throw-in (default)
     availableFrom: availableFrom || fmtTime(throwInMin),
@@ -3798,6 +3872,7 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
     if (v.error) return setError(v.error);
     const price = bookingPrice(v.cleanedName, v.c, ponyHire);
     const newPlayer = { ...signupEntry(v), bookedAt: Date.now() };
+    syncSignupHandicap(v.h, v.cleanedName);
     const bookDay = activeDay;
     saveRoster([...players, newPlayer])
       .then(() => bookingEmail({ event: 'booked', kind: 'chukka', day: bookDay, entryId: String(newPlayer.id) }));
@@ -3842,6 +3917,7 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
       return setError('That email address looks off — please double-check.');
     }
     const entry = { ...signupEntry(v), email: cleanedEmail || undefined, addedAt: Date.now() };
+    syncSignupHandicap(v.h, v.cleanedName);
     const place = waitingList.length + 1;
     const wlDay = activeDay;
     saveWaitlist([...waitingList, entry])
@@ -3969,6 +4045,27 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
 
   // Toggle pony hire for a player (captain only). Unlike VIP/no-consecutive this
   // doesn't affect the draw — only what they're charged — so the schedule stands.
+  // An admin changes a player's handicap on the list: on an arena day the
+  // arena handicap, otherwise the grass one. The entry, the club's record for
+  // that ground and any draw already made all take the new figure; the draw
+  // keeps who plays when and only has its team sums worked out again.
+  const setEntryHandicap = (id, value, dk = activeDay) => {
+    const h = numOrNull(value);
+    const entry = (rosters[dk] || []).find(p => p.id === id);
+    if (h === null || !entry) return;
+    const arena = isArenaDay(dk);
+    const updated = (rosters[dk] || []).map(p => (p.id === id ? (arena ? { ...p, arenaHandicap: h } : { ...p, handicap: h }) : p));
+    saveRoster(updated, dk);
+    const rec = recordForEntry(entry);
+    if (rec) syncRecordHandicaps([{ rec, handicap: h, arena }]);
+    const sched = schedules[dk];
+    if (sched && sched.chukkas) {
+      const sum = (team) => team.reduce((t, p) => t + (Number(p.handicap) || 0), 0);
+      const fix = (team) => team.map(p => (p.id === id ? { ...p, handicap: h } : p));
+      saveSchedule({ ...sched, chukkas: sched.chukkas.map(ck => { const teamA = fix(ck.teamA); const teamB = fix(ck.teamB); return { ...ck, teamA, teamB, sumA: sum(teamA), sumB: sum(teamB) }; }) }, dk);
+    }
+  };
+
   const togglePonyHire = (id) => {
     const updated = players.map(p => p.id === id ? { ...p, ponyHire: !p.ponyHire } : p);
     saveRoster(updated);
@@ -4370,8 +4467,10 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
   // open it as a styled spreadsheet (the same trick used for years).
   const exportXLSX = () => {
     if (!schedule) return;
-    const sortedPlayers = [...players].sort((a, b) => b.handicap - a.handicap);
+    const sortedPlayers = withGroundHandicaps(players).sort((a, b) => b.handicap - a.handicap);
     const dateStr = getDateStr();
+    const cols = drawColumns();
+    const rollCell = `style="background-color:#ece4d2; color:#1c1612; font-weight:700; text-align:center; vertical-align:middle; padding:4px; border:1px solid #d4c8a8; font-size:12px; line-height:1.6;"`;
 
     const headerDate = `style="background-color:#6b1f2a; color:#f4ecd8; font-family:Georgia,serif; font-style:italic; font-weight:500; text-align:center; padding:10px; border:1px solid #d4c8a8; font-size:13px;"`;
     const headerTime = `style="background-color:#e9dec3; color:#6b1f2a; font-weight:600; text-align:center; padding:8px; border:1px solid #d4c8a8; font-size:12px; mso-number-format:'\\@';"`;
@@ -4393,8 +4492,8 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
     // Row 1: Date (merged cols 0–2) + time headers
     html += `<tr>`;
     html += `<td colspan="3" ${headerDate}>${dateStr}${ground ? ' · ' + ground : ''}</td>`;
-    schedule.chukkas.forEach(ck => {
-      html += `<td ${headerTime}>${ck.time}</td>`;
+    cols.forEach(c => {
+      html += `<td ${headerTime}>${c.roll ? c.roll.from : c.ck.time}</td>`;
     });
     html += `</tr>`;
 
@@ -4403,8 +4502,9 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
     html += `<td ${headerCol}>Name</td>`;
     html += `<td ${headerCol}>Handicap</td>`;
     html += `<td ${headerCol}>Chukkas</td>`;
-    schedule.chukkas.forEach((_, i) => {
-      html += `<td ${headerChukka}>Chukka ${i + 1}</td>`;
+    cols.forEach(c => {
+      // A roll: one cell from here to the foot, ROLL written down it.
+      html += c.roll ? `<td rowspan="${sortedPlayers.length + 1}" ${rollCell}>R<br>O<br>L<br>L</td>` : `<td ${headerChukka}>Chukka ${c.i + 1}</td>`;
     });
     html += `</tr>`;
 
@@ -4415,7 +4515,7 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
       html += `<td style="background-color:${altBg}; padding:8px 12px; font-weight:500; color:#1c1612; border:1px solid #d4c8a8; font-size:12px;">${p.name}</td>`;
       html += `<td style="background-color:#ffffff; text-align:center; padding:8px; color:#1c1612; border:1px solid #d4c8a8; font-size:12px;">${fmtH(p.handicap)}</td>`;
       html += `<td style="background-color:#ffffff; text-align:center; padding:8px; color:#1c1612; border:1px solid #d4c8a8; font-size:12px;">${p.chukkas}</td>`;
-      schedule.chukkas.forEach(ck => {
+      cols.filter(c => c.ck).forEach(({ ck }) => {
         const inA = ck.teamA.find(x => x.id === p.id);
         const inB = ck.teamB.find(x => x.id === p.id);
         if (inA) html += `<td ${cellB}>B</td>`;
@@ -4440,9 +4540,22 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
   };
 
   // ── Render the team-sheet to a Canvas (reusable for PNG export + WhatsApp share) ──
+  // The draw's columns in order: each chukka, and an arena roll after any
+  // chukka the surface is rolled after — the roll has its own column, its
+  // time at the head and no play in it.
+  const drawColumns = (sched = schedule, start = throwInMin) => {
+    const rolls = rollsInDraw(sched.roll, sched.numChukkas, start);
+    const out = [];
+    sched.chukkas.forEach((ck, i) => {
+      out.push({ ck, i });
+      const r = rolls.find(x => x.after === ck.number);
+      if (r) out.push({ roll: r });
+    });
+    return out;
+  };
   const renderScheduleCanvas = () => {
     if (!schedule) return null;
-    const sortedPlayers = [...players].sort((a, b) => b.handicap - a.handicap);
+    const sortedPlayers = withGroundHandicaps(players).sort((a, b) => b.handicap - a.handicap);
     const dateStr = getDateStr();
     const N = schedule.numChukkas;
 
@@ -4455,8 +4568,12 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
     const hcpW = 60;
     const chukkasW = 60;
     const chukkaW = 90;
+    const rollW = 44;
+    const cols = [];
+    let colX = nameW + hcpW + chukkasW;
+    drawColumns().forEach(c => { const w = c.roll ? rollW : chukkaW; cols.push({ ...c, x: colX, w }); colX += w; });
 
-    const tableW = nameW + hcpW + chukkasW + chukkaW * N;
+    const tableW = colX;
     const tableH = headerRowH * 2 + rowH * sortedPlayers.length;
     const W = padding * 2 + tableW;
     const H = padding * 2 + titleH + tableH;
@@ -4494,15 +4611,28 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
     ctx.font = 'italic 500 13px Georgia, serif';
     ctx.fillText(dateStr, tx + (nameW + hcpW + chukkasW) / 2, y + headerRowH / 2);
 
-    schedule.chukkas.forEach((ck, i) => {
-      const cx = tx + nameW + hcpW + chukkasW + i * chukkaW;
+    cols.forEach(c => {
+      const cx = tx + c.x;
       ctx.fillStyle = '#e9dec3';
-      ctx.fillRect(cx, y, chukkaW, headerRowH);
+      ctx.fillRect(cx, y, c.w, headerRowH);
       ctx.fillStyle = '#6b1f2a';
-      ctx.font = '600 12px -apple-system, "Helvetica Neue", Arial, sans-serif';
-      ctx.fillText(ck.time, cx + chukkaW / 2, y + headerRowH / 2);
+      ctx.font = `600 ${c.roll ? 11 : 12}px -apple-system, "Helvetica Neue", Arial, sans-serif`;
+      ctx.fillText(c.roll ? c.roll.from : c.ck.time, cx + c.w / 2, y + headerRowH / 2);
     });
     y += headerRowH;
+    // Each roll: one merged cell from the label row down, ROLL written down it.
+    cols.filter(c => c.roll).forEach(c => {
+      const cx = tx + c.x;
+      const h = headerRowH + rowH * sortedPlayers.length;
+      ctx.fillStyle = '#ece4d2';
+      ctx.fillRect(cx, y, c.w, h);
+      ctx.fillStyle = '#1c1612';
+      ctx.font = '700 13px -apple-system, "Helvetica Neue", Arial, sans-serif';
+      const letters = ['R', 'O', 'L', 'L'];
+      const gap = 18;
+      const top = y + h / 2 - (gap * (letters.length - 1)) / 2;
+      letters.forEach((l, k) => ctx.fillText(l, cx + c.w / 2, top + k * gap));
+    });
 
     // Row 2: column labels
     ctx.fillStyle = '#6b1f2a';
@@ -4512,12 +4642,12 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
     ctx.fillText('NAME', tx + nameW / 2, y + headerRowH / 2);
     ctx.fillText('HCP', tx + nameW + hcpW / 2, y + headerRowH / 2);
     ctx.fillText('C', tx + nameW + hcpW + chukkasW / 2, y + headerRowH / 2);
-    schedule.chukkas.forEach((_, i) => {
-      const cx = tx + nameW + hcpW + chukkasW + i * chukkaW;
+    cols.filter(c => c.ck).forEach(c => {
+      const cx = tx + c.x;
       ctx.fillStyle = '#e9dec3';
-      ctx.fillRect(cx, y, chukkaW, headerRowH);
+      ctx.fillRect(cx, y, c.w, headerRowH);
       ctx.fillStyle = '#6b1f2a';
-      ctx.fillText(`CHUKKA ${i + 1}`, cx + chukkaW / 2, y + headerRowH / 2);
+      ctx.fillText(`CHUKKA ${c.i + 1}`, cx + c.w / 2, y + headerRowH / 2);
     });
     y += headerRowH;
 
@@ -4543,10 +4673,10 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
       ctx.fillText(String(p.chukkas), tx + nameW + hcpW + chukkasW / 2, y + rowH / 2);
 
       // Chukka cells
-      schedule.chukkas.forEach((ck, ci) => {
-        const inA = ck.teamA.find(x => x.id === p.id);
-        const inB = ck.teamB.find(x => x.id === p.id);
-        const cx = tx + nameW + hcpW + chukkasW + ci * chukkaW;
+      cols.filter(c => c.ck).forEach(({ ck, x, w: chukkaW }) => {
+        const inA = ck.teamA.find(q => q.id === p.id);
+        const inB = ck.teamB.find(q => q.id === p.id);
+        const cx = tx + x;
         if (inA) {
           ctx.fillStyle = 'rgba(42, 74, 110, 0.15)';
           ctx.fillRect(cx, y, chukkaW, rowH);
@@ -4571,7 +4701,7 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
     // Grid lines
     ctx.strokeStyle = '#d4c8a8';
     ctx.lineWidth = 1;
-    const colWidths = [nameW, hcpW, chukkasW, ...Array(N).fill(chukkaW)];
+    const colWidths = [nameW, hcpW, chukkasW, ...cols.map(c => c.w)];
     let lineX = tx;
     for (let i = 0; i <= colWidths.length; i++) {
       // Row 1 (the date) is a single merged cell across the first three columns,
@@ -4587,10 +4717,18 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
     const rowHeights = [headerRowH, headerRowH, ...Array(sortedPlayers.length).fill(rowH)];
     let lineY = padding + titleH;
     for (let i = 0; i <= rowHeights.length; i++) {
-      ctx.beginPath();
-      ctx.moveTo(tx, Math.round(lineY) + 0.5);
-      ctx.lineTo(tx + tableW, Math.round(lineY) + 0.5);
-      ctx.stroke();
+      // Below the time row a roll column is one merged cell: no lines across it.
+      const inner = i >= 2 && i < rowHeights.length;
+      const segs = [];
+      let from = tx;
+      if (inner) cols.filter(c => c.roll).forEach(c => { segs.push([from, tx + c.x]); from = tx + c.x + c.w; });
+      segs.push([from, tx + tableW]);
+      segs.forEach(([a, b]) => {
+        ctx.beginPath();
+        ctx.moveTo(a, Math.round(lineY) + 0.5);
+        ctx.lineTo(b, Math.round(lineY) + 0.5);
+        ctx.stroke();
+      });
       if (i < rowHeights.length) lineY += rowHeights[i];
     }
 
@@ -5173,7 +5311,8 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
     const players = (match.players || []).filter(p => p.name?.trim())
       .map(p => {
         const rec = playerDb.find(x => (x.name || '').trim().toLowerCase() === p.name.trim().toLowerCase());
-        const h = rec && rec.handicap != null && rec.handicap !== '' ? rec.handicap : p.handicap;
+        const rh = recordHandicapOn(rec, fixtureOnArena(fx));
+        const h = rh !== null ? rh : p.handicap;
         return { name: p.name, handicap: (h === 0 || h) ? String(h) : '', member: rec ? (rec.membership || 'none') !== 'none' : null };
       });
     if (!players.length) return;
@@ -5258,9 +5397,10 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
       .slice(0, 4).map(x => x.p);
   };
   // Fill a squad row from a player record: name, handicap and member or not.
-  const pickSquadPlayer = (dayKey, idx, rec) => {
+  const pickSquadPlayer = (dayKey, idx, rec, fx = null) => {
+    const rh = recordHandicapOn(rec, fixtureOnArena(fx));
     setTSquads(prev => ({ ...prev, [dayKey]: (prev[dayKey] || []).map((row, i) => (i === idx ? {
-      ...row, name: rec.name, handicap: rec.handicap == null || rec.handicap === '' ? row.handicap : String(rec.handicap),
+      ...row, name: rec.name, handicap: rh === null ? row.handicap : String(rh),
       member: (rec.membership || 'none') !== 'none',
     } : row)) }));
   };
@@ -5303,6 +5443,7 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
     entry.fee = { total: Math.round(fee.total * 100) / 100, military: fee.military, days: fee.len, shares: fee.shares.map(x => ({ ...x, share: Math.round(x.share * 100) / 100 })) };
     if (myName) entry.bookedBy = myName;
     const list = teamSignups[fx.id] || [];
+    syncRecordHandicaps(squadHandicapChanges(fx, Object.values(daysOut).flat()));
     Promise.resolve(saveTeamSignups({ ...teamSignups, [fx.id]: [...list, entry] }))
       .then(() => bookingEmail({ event: 'booked', kind: 'tournament', fixtureId: String(fx.id), entryId: String(entry.id) }));
     // Remember this team (fullest day's squad) so it autofills next time.
@@ -5719,7 +5860,9 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
     .filter(p => nameInputLower === '' || (p.name || '').toLowerCase().includes(nameInputLower))
     .slice()
     .sort((a, b) => (a.name || '').localeCompare(b.name || ''))
-    .slice(0, 8);
+    .slice(0, 8)
+    // Shown with the handicap for the day's ground.
+    .map(p => (isArenaDay() ? { ...p, handicap: recordHandicapOn(p, true) } : p));
 
   // ── HOME — the member's dashboard (HomeDashboard.jsx, model in home.js) ──
   // Everything below is read from state the app already holds; the booking
@@ -6197,18 +6340,19 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
   // review and pay. One squad plays every day; a captain can still set
   // per-day squads from the Fixtures tab. Entries close the night before
   // the first day, as Register interest does, and events take no teams.
-  const homeEntryPlayer = (rec) => {
-    const h = rec.handicap == null || rec.handicap === '' || isNaN(Number(rec.handicap)) ? null : Number(rec.handicap);
+  // A player as the tournament sheet sees them, with the handicap for the
+  // tournament's ground (the arena one in the arena season).
+  const homeEntryPlayer = (rec, fxId) => {
+    const h = recordHandicapOn(rec, fixtureOnArena(fxId && fixtures.find(f => f.id === fxId)));
     return {
       id: rec.id, name: rec.name, rank: rec.rank || '',
       handicap: h == null ? '' : String(h), handicapText: h == null ? '' : fmtH(h),
       member: (rec.membership || 'none') !== 'none',
     };
   };
-  const homeFindPlayer = (name) => {
-    const q = String(name || '').trim().toLowerCase();
-    const rec = q ? playerDb.find(x => (x.name || '').trim().toLowerCase() === q) : null;
-    return rec ? homeEntryPlayer(rec) : null;
+  const homeFindPlayer = (name, fxId) => {
+    const rec = recordByName(name);
+    return rec ? homeEntryPlayer(rec, fxId) : null;
   };
   const inSquad = (team, name) => Object.values((team && team.days) || {})
     .some(sq => (sq || []).some(x => x && (x.name || '').trim().toLowerCase() === String(name || '').trim().toLowerCase()));
@@ -6285,7 +6429,7 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
   const homeTour = {
     list: homeTournaments,
     find: homeFindPlayer,
-    suggest: (typed, taken) => squadSuggestions(typed, taken).map(homeEntryPlayer),
+    suggest: (typed, taken, fxId) => squadSuggestions(typed, taken).map(r => homeEntryPlayer(r, fxId)),
     // Teams this member has played in, their own team first, for one-tap
     // naming; picking one brings its last squad with it.
     myTeams: () => {
@@ -6297,12 +6441,12 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
       Object.values(known).forEach(t => { if ((t.players || []).some(x => x && (x.name || '').trim().toLowerCase() === homePlayer.name.trim().toLowerCase())) add(t.name); });
       return out.slice(0, 6);
     },
-    known: (name) => {
+    known: (name, fxId) => {
       const t = knownTeams()[String(name || '').trim().toLowerCase()];
       if (!t) return null;
       return {
         name: t.name, handicap: t.handicap,
-        players: (t.players || []).filter(x => x && (x.name || '').trim()).map(x => homeFindPlayer(x.name)
+        players: (t.players || []).filter(x => x && (x.name || '').trim()).map(x => homeFindPlayer(x.name, fxId)
           || { name: x.name.trim(), handicap: x.handicap == null ? '' : String(x.handicap), handicapText: x.handicap == null ? '' : fmtH(Number(x.handicap)), member: null }),
       };
     },
@@ -6338,6 +6482,7 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
       };
       if (myName) { entry.contact = myName; entry.bookedBy = myName; }
       if (String(mobile || '').trim()) entry.mobile = String(mobile).trim();
+      syncRecordHandicaps(squadHandicapChanges(fx, squad));
       Promise.resolve(saveTeamSignups({ ...teamSignups, [fx.id]: [...(teamSignups[fx.id] || []), entry] }))
         .then(() => bookingEmail({ event: 'booked', kind: 'tournament', fixtureId: fx.id, entryId: String(entry.id) }));
       saveTeamsDb({ ...teamsDb, [name.toLowerCase()]: { name, handicap: entry.handicap, players: squad.map(({ halfWhen, share, ...x }) => x) } });
@@ -6374,6 +6519,7 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
         fee: { total: r2(fee.total), military: fee.military, days: fee.len, shares: fee.shares.map(x => ({ ...x, share: r2(x.share) })) },
       };
       if (String(mobile || '').trim()) entry.mobile = String(mobile).trim(); else delete entry.mobile;
+      syncRecordHandicaps(squadHandicapChanges(fx, squad));
       Promise.resolve(saveTeamSignups({ ...teamSignups, [fx.id]: list.map(e => (e.id === entryId ? entry : e)) }))
         .then(() => bookingEmail({ event: 'amended', kind: 'tournament', fixtureId: fx.id, entryId: String(entryId) }));
       saveTeamsDb({ ...teamsDb, [name.toLowerCase()]: { name, handicap: entry.handicap, players: squad.map(({ halfWhen, share, ...x }) => x) } });
@@ -6780,6 +6926,13 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
           font-size: 15px;
         }
         .handicap-badge.gold { background: var(--gold); }
+        /* The admin's badge is a picker: same round badge, tap to change. */
+        select.handicap-pick {
+          -webkit-appearance: none; appearance: none; border: 2px solid var(--gold);
+          text-align: center; text-align-last: center; padding: 0; cursor: pointer;
+          font-family: 'Fraunces', serif; margin-right: 4px;
+        }
+        select.handicap-pick option { color: #1c1612; background: #fff; }
         .chukka-pill {
           background: var(--cream-warm);
           color: var(--burgundy);
@@ -7361,6 +7514,19 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
           color: var(--burgundy);
           font-weight: 700;
           font-family: 'Fraunces', serif;
+        }
+        /* The arena roll: one column, its time at the head, no play in it.
+           Set dark on a pale fill whatever the theme, like the draw's paper look. */
+        .captain-table .roll-cell {
+          background: #ece4d2 !important; color: #1c1612 !important;
+          width: 30px; min-width: 30px; padding: 0 !important;
+          text-align: center; vertical-align: middle;
+        }
+        .captain-table .roll-cell.roll-top { border-bottom-color: #ece4d2; }
+        .captain-table .roll-cell.roll-bottom { border-top-color: #ece4d2; }
+        .captain-table .roll-cell span {
+          writing-mode: vertical-rl; text-orientation: upright;
+          letter-spacing: 3px; font-size: 11px; font-weight: 700; text-transform: uppercase;
         }
         .captain-table .empty-cell {
           background: white;
@@ -8902,7 +9068,19 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
                               >▼</button>
                             </div>
                           )}
-                          <div className="handicap-badge" title={isArenaDay() ? 'Arena handicap' : undefined}>{fmtH(groundHandicap(p))}</div>
+                          {captainMode ? (
+                            <select
+                              className="handicap-badge handicap-pick"
+                              value={String(groundHandicap(p) ?? '')}
+                              onChange={e => setEntryHandicap(p.id, e.target.value)}
+                              title={isArenaDay() ? 'Arena handicap — a change here updates the player’s arena handicap' : 'Handicap — a change here updates the player’s grass handicap'}
+                              aria-label={`${p.name}’s ${isArenaDay() ? 'arena ' : ''}handicap`}
+                            >
+                              {HANDICAP_OPTIONS.map(h => <option key={h} value={String(h)}>{fmtH(h)}</option>)}
+                            </select>
+                          ) : (
+                            <div className="handicap-badge" title={isArenaDay() ? 'Arena handicap' : undefined}>{fmtH(groundHandicap(p))}</div>
+                          )}
                           <div style={{ flex: 1, minWidth: 0 }}>
                             <div style={{ fontWeight: 500, fontSize: '16px', wordBreak: 'break-word' }}>{p.name}</div>
                             <div style={{ fontSize: '12px', color: 'var(--muted)', display: 'flex', alignItems: 'center', gap: '4px', flexWrap: 'wrap' }}>
@@ -9440,38 +9618,46 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
 
                   {scheduleView === 'table' && (() => {
                     const dateStr = getDateStr();
-                    const sortedPlayers = [...players].sort((a, b) => b.handicap - a.handicap);
+                    const sortedPlayers = withGroundHandicaps(players).sort((a, b) => b.handicap - a.handicap);
+                    const cols = drawColumns();
                     return (
                       <div className="captain-table-wrap">
                         <table className="captain-table">
                           <thead>
                             <tr>
                               <th colSpan={3} className="date-cell">{dateStr}</th>
-                              {schedule.chukkas.map(ck => (
-                                <th key={ck.idx} className="time-header">{ck.time}</th>
+                              {cols.map((c, k) => (
+                                <th key={k} className={c.roll ? 'time-header roll-header' : 'time-header'}>{c.roll ? c.roll.from : c.ck.time}</th>
                               ))}
                             </tr>
                             <tr>
                               <th className="col-header">Name</th>
                               <th className="col-header">HCP</th>
                               <th className="col-header">C</th>
-                              {schedule.chukkas.map(ck => (
-                                <th key={ck.idx} className="chukka-header">Chukka {ck.number}</th>
-                              ))}
+                              {cols.map((c, k) => (c.roll
+                                // The roll: one column, its time at the head, no play in it.
+                                ? <th key={k} className="roll-cell roll-top" />
+                                : <th key={k} className="chukka-header">Chukka {c.ck.number}</th>))}
                             </tr>
                           </thead>
                           <tbody>
-                            {sortedPlayers.map(p => (
+                            {sortedPlayers.map((p, row) => (
                               <tr key={p.id}>
                                 <td className="name-cell">{p.name}</td>
                                 <td>{fmtH(p.handicap)}</td>
                                 <td>{p.chukkas}</td>
-                                {schedule.chukkas.map(ck => {
+                                {cols.map((c, k) => {
+                                  if (c.roll) {
+                                    return row === 0
+                                      ? <td key={k} rowSpan={sortedPlayers.length} className="roll-cell" aria-label={`Arena roll ${c.roll.from} to ${c.roll.to}`}><span>Roll</span></td>
+                                      : null;
+                                  }
+                                  const { ck } = c;
                                   const inA = ck.teamA.find(x => x.id === p.id);
                                   const inB = ck.teamB.find(x => x.id === p.id);
                                   const cls = inA ? 'blue-cell' : inB ? 'white-cell' : 'empty-cell';
                                   return (
-                                    <td key={ck.idx} className={cls}>
+                                    <td key={k} className={cls}>
                                       {inA ? 'B' : inB ? 'W' : ''}
                                     </td>
                                   );
@@ -9482,11 +9668,11 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
                           <tfoot>
                             <tr>
                               <td colSpan={3} style={{ fontSize: '10px', color: 'var(--muted)', textTransform: 'uppercase', letterSpacing: '0.8px', padding: '6px 8px', textAlign: 'right', borderTop: '2px solid var(--line)' }}>Players</td>
-                              {schedule.chukkas.map(ck => (
-                                <td key={ck.idx} style={{ textAlign: 'center', fontWeight: 600, fontSize: '12px', color: 'var(--ink)', padding: '6px 4px', borderTop: '2px solid var(--line)', whiteSpace: 'nowrap' }}>
-                                  {ck.teamA.length} <span style={{ color: 'var(--muted)', fontWeight: 400 }}>vs</span> {ck.teamB.length}
+                              {cols.map((c, k) => (c.roll ? <td key={k} className="roll-cell roll-bottom" /> : (
+                                <td key={k} style={{ textAlign: 'center', fontWeight: 600, fontSize: '12px', color: 'var(--ink)', padding: '6px 4px', borderTop: '2px solid var(--line)', whiteSpace: 'nowrap' }}>
+                                  {c.ck.teamA.length} <span style={{ color: 'var(--muted)', fontWeight: 400 }}>vs</span> {c.ck.teamB.length}
                                 </td>
-                              ))}
+                              )))}
                             </tr>
                           </tfoot>
                         </table>
@@ -10259,7 +10445,7 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
                                                           </div>
                                                           {(team.players || []).map((pl, pi) => (
                                                             <div key={pi} style={{ display: 'flex', gap: '2px', marginBottom: '2px' }}>
-                                                              <input className="input-field" list="playerdb-names" placeholder="Name" value={pl.name || ''} onChange={e => { const v = e.target.value; const rec = !v.includes('/') ? playerDb.find(x => (x.name || '').trim().toLowerCase() === v.trim().toLowerCase()) : null; updTeam(di, mi, tk, t => ({...t, players: t.players.map((p,i) => i===pi ? {...p, name: v, ...(rec && rec.handicap != null ? { handicap: rec.handicap } : {})} : p)})); }} style={{ flex: 1, minWidth: 0, padding: '4px 6px', fontSize: '12px' }} />
+                                                              <input className="input-field" list="playerdb-names" placeholder="Name" value={pl.name || ''} onChange={e => { const v = e.target.value; const rec = !v.includes('/') ? playerDb.find(x => (x.name || '').trim().toLowerCase() === v.trim().toLowerCase()) : null; updTeam(di, mi, tk, t => ({...t, players: t.players.map((p,i) => i===pi ? {...p, name: v, ...(rec && recordHandicapOn(rec, fixtureOnArena(fx)) !== null ? { handicap: recordHandicapOn(rec, fixtureOnArena(fx)) } : {})} : p)})); }} style={{ flex: 1, minWidth: 0, padding: '4px 6px', fontSize: '12px' }} />
                                                               <input className="input-field" placeholder="HCP" type="number" value={pl.handicap !== null && pl.handicap !== undefined ? pl.handicap : ''} onChange={e => updTeam(di, mi, tk, t => ({...t, players: t.players.map((p,i) => i===pi ? {...p, handicap: e.target.value === '' ? null : parseInt(e.target.value, 10)} : p)}))} style={{ width: '28px', padding: '4px 1px', fontSize: '10px', textAlign: 'center' }} />
                                                               <input className="input-field" placeholder="G" type="number" step="0.5" value={pl.goals !== null && pl.goals !== undefined ? pl.goals : ''} onChange={e => updTeam(di, mi, tk, t => ({...t, players: t.players.map((p,i) => i===pi ? {...p, goals: e.target.value === '' ? null : parseFloat(e.target.value, 10)} : p)}))} style={{ width: '28px', padding: '4px 1px', fontSize: '10px', textAlign: 'center' }} />
                                                               <button onClick={() => updTeam(di, mi, tk, t => ({...t, players: t.players.filter((_,i) => i!==pi)}))} style={{ background: 'none', border: 'none', color: 'var(--danger)', fontSize: '13px', cursor: 'pointer', lineHeight: 1, padding: '0 1px' }}>×</button>
@@ -10435,7 +10621,7 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
                                                 aria-label={`Player ${idx + 1}`}
                                                 placeholder={`Player ${idx + 1}`}
                                                 value={row.name}
-                                                onChange={(e) => { const v = e.target.value; const rec = playerDb.find(p => (p.name || '').trim().toLowerCase() === v.trim().toLowerCase()); if (rec) pickSquadPlayer(d.key, idx, { ...rec, name: v }); else { setSquadPlayer(d.key, idx, 'name', v); setSquadPlayer(d.key, idx, 'member', null); } }}
+                                                onChange={(e) => { const v = e.target.value; const rec = playerDb.find(p => (p.name || '').trim().toLowerCase() === v.trim().toLowerCase()); if (rec) pickSquadPlayer(d.key, idx, { ...rec, name: v }, fx); else { setSquadPlayer(d.key, idx, 'name', v); setSquadPlayer(d.key, idx, 'member', null); } }}
                                                 style={{ width: '100%', boxSizing: 'border-box', padding: '10px 12px', fontSize: '15px' }}
                                               />
                                               {(() => {
@@ -10444,7 +10630,7 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
                                                 return (
                                                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }} role="listbox" aria-label="Matching players">
                                                     {hits.map(h => (
-                                                      <button key={h.id} type="button" role="option" aria-selected="false" onClick={() => pickSquadPlayer(d.key, idx, h)}
+                                                      <button key={h.id} type="button" role="option" aria-selected="false" onClick={() => pickSquadPlayer(d.key, idx, h, fx)}
                                                         style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '6px 10px', borderRadius: '999px', border: '1px solid var(--line)', background: 'var(--cream-pale)', color: 'var(--ink)', fontSize: '12px', cursor: 'pointer', fontFamily: 'inherit' }}>
                                                         <span>{h.military && h.rank ? `${h.rank} ` : ''}{h.name}</span>
                                                         {h.handicap != null && h.handicap !== '' && <span style={{ color: 'var(--muted)' }}>{fmtH(Number(h.handicap))}</span>}

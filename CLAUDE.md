@@ -710,6 +710,24 @@ badge, the draw's balancing and the desktop board use it
 (`groundHandicap`, `withGroundHandicaps`); nothing is written to the roster
 entries, and changing the ground on a drawn day re-times the draw and
 re-reads the handicaps without re-drawing it (`reground`).
+**Handicaps follow the ground, and an admin's change goes back to the
+record.** On an Arena day the Chukkas form, its name chips and a member's
+own form fill the arena handicap (`recordHandicapOn`); a tournament in the
+arena season (`fixtureOnArena`, by `fixtureSeason`) does the same on the
+Fixtures tab, the match editor and Home's tournament sheet (`tour.find`,
+`suggest` and `known` take the fixture's id). An entry made on an Arena day
+keeps its grass `handicap` and, when it differs from the record, its own
+`arenaHandicap`, which `handicapOn` reads first. When an **admin** puts a
+player down at a different figure — on the form, with the handicap picker
+that replaces the roster badge for an admin (`setEntryHandicap`, which also
+re-sums a draw already made), or in a tournament entry — the player's
+record takes it for that ground only (`syncRecordHandicaps`): the arena
+handicap on the arena, the grass one elsewhere. A member's change never
+touches the record. TPPC's arena handicaps were seeded once from the grass
+ones on 9 December 2026 (175 players; the 33 with no handicap were left).
+**The roll has its own column** in the in-app table, the desktop board's
+grid, the Excel export and the image (`drawColumns`): its start time at the
+head and ROLL written down one merged cell, as on the club's printed sheet.
 A captain can also **build a draw by hand** (`startManualDraw`): empty
 chukkas, timed like any draw, filled with the same add / move / swap tools
 (and the desktop board's drag and grid); either kind of draw can gain or lose
