@@ -7547,7 +7547,7 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
         }
         .cell-pick small { font-family: 'Outfit', sans-serif; font-size: 11px; font-weight: 500; opacity: 0.75; }
         .cell-pick.pick-blue { background: #2a4a6e; color: #fff; }
-        .cell-pick.pick-white { background: #f4ecd8; color: #1c1612; border-color: #d4c8a8; }
+        .cell-pick.pick-two { background: #f4ecd8; color: #1c1612; border-color: #d4c8a8; }
         .cell-pick.pick-out { background: transparent; color: var(--danger); border-color: var(--line); font-size: 14px; flex-direction: row; justify-content: center; }
         .cell-pick.on { border-color: var(--gold); box-shadow: 0 0 0 2px var(--gold); }
 
@@ -12058,7 +12058,7 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
           const set = (v) => { setChukkaCell(cellPick.idx, p.id, v); setCellPick(null); };
           const opts = [
             { v: 'A', label: 'Blue', n: ck.teamA.length, cls: 'pick-blue' },
-            { v: 'B', label: 'White', n: ck.teamB.length, cls: 'pick-white' },
+            { v: 'B', label: 'White', n: ck.teamB.length, cls: 'pick-two' },
           ];
           return (
             <div className="share-backdrop" onClick={() => setCellPick(null)}>
