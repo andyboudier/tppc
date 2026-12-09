@@ -53,6 +53,8 @@ export default function ChukkaBoard({
   movePlayer, sortByChukkas, updateAvail,
   // Draw edits
   setCell, onGenerate, onClearDraw,
+  // A draw built by hand: start with empty chukkas, and add or take off one
+  onManualDraw, suggestedChukkas = 4, onAddChukka, onRemoveChukka,
   // Exports and snapshots
   onWhatsApp, onXLSX, onPNG, rosterBackups = [], loadBackups, restoreBackup,
   // The sign-up form, wired straight to the phone's handleAdd
@@ -60,6 +62,7 @@ export default function ChukkaBoard({
   error, onClose,
 }) {
   const [view, setView] = useState('cards'); // 'cards' | 'grid'
+  const [manualN, setManualN] = useState('');
   const [expanded, setExpanded] = useState(null); // roster row open for detail
   const [showBackups, setShowBackups] = useState(false);
   const [dropTarget, setDropTarget] = useState(null); // `${chukkaIdx}:${side}`
@@ -302,6 +305,19 @@ export default function ChukkaBoard({
                   : 'Everyone is signed up. Draw the teams to build the day.'}
               </p>
               {players.length >= 4 && <button onClick={onGenerate} style={S.btnGold}>Draw the teams</button>}
+              {onManualDraw && (
+                <div style={S.manualRow}>
+                  <span>or build it by hand:</span>
+                  <select value={manualN || String(suggestedChukkas)} onChange={e => setManualN(e.target.value)}
+                    aria-label="How many chukkas" style={S.manualSel}>
+                    {Array.from({ length: 12 }, (_, i) => i + 1).map(n => <option key={n} value={n}>{n} chukka{n === 1 ? '' : 's'}</option>)}
+                  </select>
+                  <button onClick={() => onManualDraw(manualN || suggestedChukkas)} style={S.btnLine}>Start an empty draw</button>
+                </div>
+              )}
+              {onManualDraw && (
+                <p style={{ ...S.hint, marginTop: 10 }}>Then drag riders onto the sides, use the ＋ chips under each chukka, or click cells in the player grid.</p>
+              )}
             </div>
           ) : (
             <>
@@ -475,6 +491,9 @@ export default function ChukkaBoard({
               )}
 
               <div style={S.addRow}>
+                {onAddChukka && <button onClick={onAddChukka} disabled={chukkas.length >= 12} style={S.btnLine}>＋ Add a chukka</button>}
+                {onRemoveChukka && <button onClick={onRemoveChukka} disabled={chukkas.length <= 1} style={S.btnLine}>Remove chukka {chukkas.length}</button>}
+                <div style={{ flex: 1 }} />
                 <button onClick={onClearDraw} style={S.btnDanger}>Clear the draw</button>
               </div>
             </>
@@ -672,7 +691,9 @@ const styles = {
   sides: { display: 'grid', gridTemplateColumns: '1fr 46px 1fr', padding: '11px 13px 4px' },
   sideBox: { border: '1px solid var(--line)', borderRadius: 8, padding: '8px 10px', minHeight: 92 },
   sideA: { background: 'var(--blue)', color: '#fff', borderColor: 'var(--blue)' },
-  sideB: { background: 'var(--white-team)', borderColor: 'var(--white-team-border)' },
+  // The White side is a pale fill in every theme, so its text is set dark here
+  // rather than inherited — on the dark theme it inherited cream, white on white.
+  sideB: { background: 'var(--white-team)', color: '#1c1612', borderColor: 'var(--white-team-border)' },
   sideOver: { boxShadow: 'inset 0 0 0 2px var(--gold-bright)' },
   sideHead: { display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, fontWeight: 700, letterSpacing: '1px', textTransform: 'uppercase', marginBottom: 7 },
   sideSum: { fontSize: 11.5, fontWeight: 700, letterSpacing: 0, fontVariantNumeric: 'tabular-nums' },
@@ -701,7 +722,7 @@ const styles = {
   tdH: { textAlign: 'center', width: 38, color: 'var(--muted)', fontSize: 11.5, border: '1px solid var(--line)', fontVariantNumeric: 'tabular-nums' },
   tdCell: { textAlign: 'center', width: 52, height: 32, cursor: 'pointer', fontWeight: 700, fontSize: 11, border: '1px solid var(--line)' },
   cellA: { background: 'var(--blue)', color: '#fff' },
-  cellB: { background: 'var(--white-team)', color: 'var(--ink)', boxShadow: 'inset 0 0 0 1px var(--white-team-border)' },
+  cellB: { background: 'var(--white-team)', color: '#1c1612', boxShadow: 'inset 0 0 0 1px var(--white-team-border)' },
   tdFoot: { textAlign: 'center', fontSize: 11, color: 'var(--muted)', border: '1px solid var(--line)', fontVariantNumeric: 'tabular-nums' },
   tdEven: { color: '#2e6f4e' },
   tdShort: { color: 'var(--danger)', fontWeight: 700 },
@@ -730,6 +751,9 @@ const styles = {
   inpSm: { font: 'inherit', fontSize: 11.5, padding: '4px 6px', border: '1px solid var(--line)', borderRadius: 5, background: '#fff', color: 'var(--ink)' },
 
   btnGold: { font: 'inherit', fontSize: 12, fontWeight: 600, padding: '7px 13px', borderRadius: 6, border: '1px solid var(--gold-bright)', background: 'var(--gold-bright)', color: 'var(--ink)', cursor: 'pointer' },
+  btnLine: { font: 'inherit', fontSize: 12, fontWeight: 600, padding: '7px 13px', borderRadius: 6, border: '1px solid var(--line)', background: 'transparent', color: 'inherit', cursor: 'pointer' },
+  manualRow: { display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8, flexWrap: 'wrap', marginTop: 14, fontSize: 12, color: 'var(--muted)' },
+  manualSel: { font: 'inherit', fontSize: 12, padding: '6px 8px', border: '1px solid var(--line)', borderRadius: 6, background: '#fff', color: 'var(--ink)' },
   btnGhost: { font: 'inherit', fontSize: 12, fontWeight: 600, padding: '7px 13px', borderRadius: 6, border: '1px solid rgba(250,249,247,0.3)', background: 'transparent', color: 'var(--cream)', cursor: 'pointer' },
   btnWide: { font: 'inherit', fontSize: 12, fontWeight: 600, padding: '7px 13px', borderRadius: 6, border: '1px solid var(--line)', background: '#fff', color: 'var(--ink)', cursor: 'pointer', width: '100%', marginBottom: 7 },
   btnDanger: { font: 'inherit', fontSize: 11, padding: '6px 11px', borderRadius: 6, border: '1px solid var(--danger)', background: 'transparent', color: 'var(--danger)', cursor: 'pointer' },

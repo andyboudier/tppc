@@ -1675,6 +1675,7 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
   // Manual schedule editing
   const [activePlayer, setActivePlayer] = useState(null); // { chukkaIdx, playerId } | null
   const [addingTo, setAddingTo] = useState(null);          // chukkaIdx where "+ Add" picker is open
+  const [manualCount, setManualCount] = useState('');       // chukkas for a draw built by hand
   const [editingAvailId, setEditingAvailId] = useState(null); // player id whose avail window is being edited
   const [scheduleView, setScheduleView] = useState('cards'); // 'cards' | 'table'
   const [confirmModal, setConfirmModal] = useState(null);   // { title, message, confirmLabel, onConfirm } | null
@@ -4078,8 +4079,9 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
   // so sums refresh and a published draw un-publishes.
   const setChukkaCell = (chukkaIdx, playerId, side) => {
     if (!schedule) return;
-    const player = players.find(p => p.id === playerId);
-    if (!player) return;
+    const found = players.find(p => p.id === playerId);
+    if (!found) return;
+    const player = { ...found, handicap: groundHandicap(found) };
     updateSchedule((ck, idx) => {
       if (idx !== chukkaIdx) return ck;
       const teamA = ck.teamA.filter(p => p.id !== playerId);
@@ -4092,8 +4094,9 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
   };
 
   const addToChukka = (chukkaIdx, playerId) => {
-    const player = players.find(p => p.id === playerId);
-    if (!player || !schedule) return;
+    const found = players.find(p => p.id === playerId);
+    if (!found || !schedule) return;
+    const player = { ...found, handicap: groundHandicap(found) };
     const ck = schedule.chukkas[chukkaIdx];
     // No strict per-chukka cap — uneven teams are acceptable
     updateSchedule((ck, idx) => {
@@ -4106,6 +4109,59 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
       return { ...ck, teamB: [...ck.teamB, player] };
     });
     setAddingTo(null);
+  };
+
+  // ── A draw built by hand ─────────────────────────────────────────────
+  // The captain can skip the automatic draw: start with empty chukkas, timed
+  // like any other draw (the arena roll included), and put riders in with the
+  // same add / move / swap tools the automatic draw is edited with. Chukkas
+  // can be added to or taken off the end of either kind of draw.
+  const blankChukka = (c, n, roll) => ({
+    idx: c, number: c + 1, time: chukkaTime(c, throwInMin, roll), isEarly: c < n / 2,
+    teamA: [], teamB: [], sumA: 0, sumB: 0, playerCount: 0,
+  });
+  const suggestedChukkas = () => {
+    const perChukka = isArenaDay() ? 6 : 8;
+    const asked = players.reduce((t, p) => t + (Number(p.chukkas) || 0), 0);
+    return Math.max(1, Math.min(12, Math.ceil(asked / perChukka) || 4));
+  };
+  const startManualDraw = (count) => {
+    const n = Math.max(1, Math.min(12, parseInt(count, 10) || suggestedChukkas()));
+    const roll = rollFor();
+    setError('');
+    setActivePlayer(null);
+    setAddingTo(null);
+    saveSchedule({
+      chukkas: Array.from({ length: n }, (_, c) => blankChukka(c, n, roll)),
+      numChukkas: n, totalSlots: 0, unplaced: [], capped: [], reduced: [], manual: true,
+      ...(roll ? { roll: { after: roll.after, mins: roll.mins } } : {}),
+    });
+    setTimeout(() => scheduleRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 80);
+  };
+  const addChukkaToDraw = () => {
+    if (!schedule) return;
+    const n = schedule.numChukkas + 1;
+    if (n > 12) return;
+    const roll = rollFor();
+    const chukkas = [...schedule.chukkas.map(ck => ({ ...ck, isEarly: ck.idx < n / 2 })), blankChukka(n - 1, n, roll)];
+    saveSchedule({ ...schedule, chukkas, numChukkas: n });
+  };
+  const removeLastChukka = () => {
+    if (!schedule || schedule.numChukkas <= 1) return;
+    const last = schedule.chukkas[schedule.numChukkas - 1];
+    const drop = () => {
+      const n = schedule.numChukkas - 1;
+      saveSchedule({ ...schedule, chukkas: schedule.chukkas.slice(0, n).map(ck => ({ ...ck, isEarly: ck.idx < n / 2 })), numChukkas: n });
+      setActivePlayer(null);
+      setAddingTo(null);
+    };
+    if (!last.playerCount) { drop(); return; }
+    setConfirmModal({
+      title: `Remove chukka ${last.number}?`,
+      message: `${last.playerCount} rider${last.playerCount === 1 ? ' is' : 's are'} in it and will come out of the draw for that chukka.`,
+      confirmLabel: 'Remove chukka',
+      onConfirm: drop,
+    });
   };
 
   // ── WhatsApp integration ─────────────────────────────
@@ -7726,6 +7782,10 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
             setCell={setChukkaCell}
             onGenerate={generate}
             onClearDraw={clearDraw}
+            onManualDraw={startManualDraw}
+            suggestedChukkas={suggestedChukkas()}
+            onAddChukka={addChukkaToDraw}
+            onRemoveChukka={removeLastChukka}
             onWhatsApp={publishToWhatsApp}
             onXLSX={exportXLSX}
             onPNG={exportPNG}
@@ -8974,6 +9034,24 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
                       <button className="btn-primary" onClick={generate} disabled={players.length < 4} style={{ marginTop: '16px' }}>
                         {players.length < 4 ? 'Need 4+ Players' : 'Draw Schedule & Teams'}
                       </button>
+                      {!schedule && (
+                        <div style={{ display: 'flex', gap: '8px', alignItems: 'center', justifyContent: 'center', flexWrap: 'wrap', marginTop: '10px', fontSize: '12px', color: 'var(--muted)' }}>
+                          <span>or build it by hand:</span>
+                          <select
+                            value={manualCount || String(suggestedChukkas())}
+                            onChange={(e) => setManualCount(e.target.value)}
+                            aria-label="How many chukkas"
+                            style={{ padding: '6px 8px', border: '1px solid var(--line)', borderRadius: '4px', fontSize: '12px', fontFamily: 'inherit', background: '#fff', color: 'var(--ink)' }}
+                          >
+                            {Array.from({ length: 12 }, (_, i) => i + 1).map(n => <option key={n} value={n}>{n} chukka{n === 1 ? '' : 's'}</option>)}
+                          </select>
+                          <button
+                            type="button"
+                            onClick={() => startManualDraw(manualCount || suggestedChukkas())}
+                            style={{ background: 'transparent', border: '1px solid var(--line)', borderRadius: '4px', padding: '6px 12px', fontSize: '12px', cursor: 'pointer', color: 'var(--ink)' }}
+                          >Start an empty draw</button>
+                        </div>
+                      )}
 
                   <button
                     onClick={clearAll}
@@ -9423,8 +9501,12 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
                             : 'Only you can see this draw. Publish it when you’re ready — redrawing hides it again.'}
                         </div>
                       </div>
+                      <div style={{ display: 'flex', gap: '8px', marginTop: '12px' }}>
+                        <button className="btn-secondary" onClick={addChukkaToDraw} disabled={schedule.numChukkas >= 12} style={{ flex: 1 }}>+ Add a chukka</button>
+                        <button className="btn-secondary" onClick={removeLastChukka} disabled={schedule.numChukkas <= 1} style={{ flex: 1 }}>Remove chukka {schedule.numChukkas}</button>
+                      </div>
                       <button className="btn-secondary" onClick={generate} style={{ width: '100%', marginTop: '12px' }}>
-                        Redraw schedule
+                        {schedule.manual ? 'Replace with an automatic draw' : 'Redraw schedule'}
                       </button>
                       <button onClick={clearDraw} style={{ width: '100%', marginTop: '8px', background: 'none', border: 'none', color: 'var(--danger)', fontSize: '13px', fontWeight: 600, cursor: 'pointer', padding: '6px' }}>
                         Clear draw

@@ -710,6 +710,13 @@ badge, the draw's balancing and the desktop board use it
 (`groundHandicap`, `withGroundHandicaps`); nothing is written to the roster
 entries, and changing the ground on a drawn day re-times the draw and
 re-reads the handicaps without re-drawing it (`reground`).
+A captain can also **build a draw by hand** (`startManualDraw`): empty
+chukkas, timed like any draw, filled with the same add / move / swap tools
+(and the desktop board's drag and grid); either kind of draw can gain or lose
+a chukka at the end (`addChukkaToDraw`, `removeLastChukka`). A hand-built draw
+carries `manual: true`. On the desktop board the White side and the grid's W
+cells set their text dark: the pale White fill is the same in the dark theme,
+and inherited text there is cream.
 
 **Fixtures sort by date within their month** (`fixtureMonths`), so an ad hoc
 fixture added later lands in its place rather than at the bottom. The live
