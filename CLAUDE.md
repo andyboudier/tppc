@@ -717,6 +717,13 @@ a chukka at the end (`addChukkaToDraw`, `removeLastChukka`). A hand-built draw
 carries `manual: true`. On the desktop board the White side and the grid's W
 cells set their text dark: the pale White fill is the same in the dark theme,
 and inherited text there is cream.
+The board's title, stat numbers and line buttons sit on the light canvas
+and set their text dark for the same reason. **Redraw** reseeds the sides
+(`buildSchedule(..., { shuffle: true })`): who plays which chukka is the
+same fair share-out, but the four riders anchoring the shirts and the order
+of equal handicaps are shuffled, and of a dozen tries the best-balanced one
+whose teams differ from the draw on screen is taken. Before this the draw was
+deterministic and Redraw put back the identical teams, so it looked broken.
 
 **Fixtures sort by date within their month** (`fixtureMonths`), so an ad hoc
 fixture added later lands in its place rather than at the bottom. The live

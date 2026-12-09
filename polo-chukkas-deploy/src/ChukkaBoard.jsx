@@ -659,7 +659,7 @@ const styles = {
   detailRow: { display: 'flex', alignItems: 'center', gap: 6 },
 
   top: { position: 'sticky', top: 0, zIndex: 6, background: 'var(--cream)', padding: '14px 0 10px', borderBottom: '1px solid var(--line)', display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap' },
-  ttl: { fontFamily: "'Fraunces', Georgia, serif", fontSize: 20, margin: 0, fontWeight: 600 },
+  ttl: { fontFamily: "'Fraunces', Georgia, serif", fontSize: 20, margin: 0, fontWeight: 600, color: '#1c1612' },
   sub: { fontSize: 11.5, color: 'var(--muted)' },
   seg: { display: 'inline-flex', border: '1px solid var(--line)', borderRadius: 7, overflow: 'hidden' },
   segBtn: { font: 'inherit', fontSize: 11.5, fontWeight: 600, padding: '6px 13px', border: 0, background: '#fff', color: 'var(--muted)', cursor: 'pointer' },
@@ -667,7 +667,9 @@ const styles = {
 
   stats: { display: 'flex', gap: 18, padding: '12px 0 14px', flexWrap: 'wrap' },
   stat: { display: 'flex', flexDirection: 'column', gap: 1 },
-  statN: { fontSize: 19, fontWeight: 700, lineHeight: 1, fontVariantNumeric: 'tabular-nums' },
+  // The centre canvas is light in every theme, so text set on it directly is
+  // dark rather than inherited (the dark theme's inherited text is cream).
+  statN: { fontSize: 19, fontWeight: 700, lineHeight: 1, fontVariantNumeric: 'tabular-nums', color: '#1c1612' },
   statL: { fontSize: 10, letterSpacing: '1.2px', textTransform: 'uppercase', color: 'var(--muted)', fontWeight: 600 },
   statGood: { color: '#2e6f4e' },
   statBad: { color: 'var(--danger)' },
@@ -751,7 +753,7 @@ const styles = {
   inpSm: { font: 'inherit', fontSize: 11.5, padding: '4px 6px', border: '1px solid var(--line)', borderRadius: 5, background: '#fff', color: 'var(--ink)' },
 
   btnGold: { font: 'inherit', fontSize: 12, fontWeight: 600, padding: '7px 13px', borderRadius: 6, border: '1px solid var(--gold-bright)', background: 'var(--gold-bright)', color: 'var(--ink)', cursor: 'pointer' },
-  btnLine: { font: 'inherit', fontSize: 12, fontWeight: 600, padding: '7px 13px', borderRadius: 6, border: '1px solid var(--line)', background: 'transparent', color: 'inherit', cursor: 'pointer' },
+  btnLine: { font: 'inherit', fontSize: 12, fontWeight: 600, padding: '7px 13px', borderRadius: 6, border: '1px solid #c8b890', background: 'transparent', color: '#1c1612', cursor: 'pointer' },
   manualRow: { display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8, flexWrap: 'wrap', marginTop: 14, fontSize: 12, color: 'var(--muted)' },
   manualSel: { font: 'inherit', fontSize: 12, padding: '6px 8px', border: '1px solid var(--line)', borderRadius: 6, background: '#fff', color: 'var(--ink)' },
   btnGhost: { font: 'inherit', fontSize: 12, fontWeight: 600, padding: '7px 13px', borderRadius: 6, border: '1px solid rgba(250,249,247,0.3)', background: 'transparent', color: 'var(--cream)', cursor: 'pointer' },

@@ -785,8 +785,15 @@ function rebalanceChukkaTeams(chukkas) {
 }
 
 // Build a full evening schedule from the roster
-function buildSchedule(players, startMin, maxPerTeam = 4, roll = null) {
+function buildSchedule(players, startMin, maxPerTeam = 4, roll = null, opts = {}) {
 if (players.length === 0) return null;
+// opts.shuffle: a redraw. Who plays which chukka is worked out exactly as
+// before (that is the fair share-out, and it should not change because the
+// captain pressed a button); what changes is how the sides are seeded — which
+// four riders anchor the two shirts, and the order riders of equal handicap
+// are seated in — so a redraw gives different teams, balanced the same way.
+const rnd = opts.shuffle ? (opts.random || Math.random) : null;
+const tieRank = new Map(players.map((p, i) => [p.id, rnd ? rnd() : i]));
 roll = roll && roll.after && roll.after.length ? roll : null;
 
 // Per-chukka slot cap = teams of at most `maxPerTeam` a side (4 on grass, 3 in
@@ -1166,8 +1173,9 @@ const playerColor = new Map(); // id -> 'A' | 'B'
 // = 'B'.) They're seated before anyone else in each chukka so they keep these
 // colours; everyone else is coloured by the balancing algorithm below.
 const fixedColorIds = new Set();
-players.slice(0, 4).forEach((p, i) => {
-  playerColor.set(p.id, i % 2 === 0 ? 'B' : 'A'); // even index → White(B), odd → Blue(A)
+const flip = rnd && rnd() < 0.5;
+(rnd ? [...players].sort((a, b) => tieRank.get(a.id) - tieRank.get(b.id)) : players).slice(0, 4).forEach((p, i) => {
+  playerColor.set(p.id, (i % 2 === 0) !== flip ? 'B' : 'A'); // even index → White(B), odd → Blue(A)
   fixedColorIds.add(p.id);
 });
 
@@ -1175,7 +1183,7 @@ const chukkas = chukkaPlayers.map((inChukka, c) => {
   const n = inChukka.length;
   const capA = Math.ceil(n / 2);
   const capB = n - capA;
-  const sorted = [...inChukka].sort((a, b) => b.handicap - a.handicap);
+  const sorted = [...inChukka].sort((a, b) => (b.handicap - a.handicap) || (tieRank.get(a.id) - tieRank.get(b.id)));
 
   const teamA = [], teamB = [];
   let sumA = 0, sumB = 0;
@@ -3899,7 +3907,25 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
     // Arena polo plays 3-a-side, so cap the arena draw at 3 v 3; grass is 4 v 4.
     const maxPerTeam = (ground || '').trim().toLowerCase() === 'arena' ? 3 : 4;
     // On the arena the draw balances on arena handicaps and leaves room for the roll.
-    const result = buildSchedule(withGroundHandicaps(players), throwInMin, maxPerTeam, rollFor());
+    const build = (opts) => buildSchedule(withGroundHandicaps(players), throwInMin, maxPerTeam, rollFor(), opts);
+    let result = build();
+    // A redraw. The draw itself is deterministic — the same roster always gives
+    // the same draw — so pressing Redraw used to put back exactly the teams on
+    // screen and looked as if it did nothing. Now it reseeds the sides: of a
+    // dozen reseeded draws, the best-balanced one whose teams differ from the
+    // current draw's is taken (the current one stays if no other is possible).
+    if (schedule && schedule.chukkas && !schedule.manual) {
+      const sides = (sc) => sc.chukkas.map(ck => ck.teamA.map(p => p.id).sort().join(',') + '|' + ck.teamB.map(p => p.id).sort().join(',')).join(';');
+      const worst = (sc) => sc.chukkas.reduce((w, ck) => Math.max(w, Math.abs(ck.sumA - ck.sumB)), 0);
+      const now = sides(schedule);
+      let best = null;
+      for (let i = 0; i < 12; i++) {
+        const cand = build({ shuffle: true });
+        if (!cand || sides(cand) === now) continue;
+        if (!best || worst(cand) < worst(best)) best = cand;
+      }
+      if (best) result = best;
+    }
     saveSchedule(result);
     setTimeout(() => scheduleRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 80);
   };
