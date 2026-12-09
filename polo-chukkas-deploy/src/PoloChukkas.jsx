@@ -5,6 +5,7 @@ import {
 } from './stageMode';
 import { DEFAULT_COMMITTEE, teamHandicap } from './pdfShared';
 import { headStartFor, headStartGoals, matchChukkas, isArenaGround, normaliseHandicapRules } from './handicap';
+import ArenaRollPicker from './ArenaRollPicker';
 import { startLiveScore, updateLiveScore, endLiveScore } from './liveScoreActivity';
 import {
   trophyKeyFor, loadTrophyIndex, loadTrophyImage, saveTrophyImage,
@@ -701,13 +702,44 @@ const ordinalUpper = (n) => {
   return n + (s[(v - 20) % 10] || s[v] || s[0]);
 };
 
-// Time for chukka index (0-based), given the day's throw-in start time (in minutes since midnight)
-const chukkaTime = (idx, startMin) => {
-  const total = startMin + idx * CHUKKA_INTERVAL_MIN;
-  const h = Math.floor(total / 60);
-  const m = total % 60;
-  return `${h}:${m.toString().padStart(2, '0')}`;
+// ── Arena roll ───────────────────────────────────────────────────────────
+// On the arena the surface is rolled (harrowed) part-way through the day: a
+// break, usually after the second chukka and usually fifteen minutes, that
+// pushes every later chukka back. A roll is { after: [chukka numbers, 1-based],
+// mins }. It applies only when the day's ground is the Arena; the captain can
+// move it, add more, change the length or take it away (after: []).
+const ARENA_ROLL_DEFAULT = { after: [2], mins: 15 };
+const normaliseRoll = (r) => {
+  if (!r || typeof r !== 'object') return null;
+  const after = [...new Set((Array.isArray(r.after) ? r.after : []).map(Number)
+    .filter(n => Number.isInteger(n) && n >= 1 && n <= 12))].sort((a, b) => a - b);
+  const mins = Math.max(5, Math.min(60, Math.round(Number(r.mins) || ARENA_ROLL_DEFAULT.mins)));
+  return { after, mins };
 };
+// Minutes of rolling before chukka `idx` (0-based) starts: one roll for every
+// roll that falls after a chukka already played.
+const rollMinsBefore = (idx, roll) =>
+  roll && roll.after ? roll.after.filter(a => a <= idx).length * roll.mins : 0;
+// When chukka `idx` (0-based) starts, in minutes since midnight.
+const chukkaStartMin = (idx, startMin, roll) =>
+  startMin + idx * CHUKKA_INTERVAL_MIN + rollMinsBefore(idx, roll);
+// The rolls that fall between two chukkas of a draw of `numChukkas`, each with
+// its start time — what the draw shows between the chukka cards.
+const rollsInDraw = (roll, numChukkas, startMin) =>
+  (roll && roll.after ? roll.after : [])
+    .filter(a => a < numChukkas)
+    .map(a => {
+      const from = chukkaStartMin(a - 1, startMin, roll) + CHUKKA_INTERVAL_MIN;
+      return { after: a, mins: roll.mins, from: fmtTime(from), to: fmtTime(from + roll.mins) };
+    });
+
+// Time for chukka index (0-based), given the day's throw-in start time (in
+// minutes since midnight) and the arena roll, if there is one.
+const chukkaTime = (idx, startMin, roll = null) => fmtTime(chukkaStartMin(idx, startMin, roll));
+// The start times a rider may pick for "available from / to": the start of
+// each of the first eight chukkas, rolls included.
+const availTimes = (startMin, roll, idxs = [0, 1, 2, 3, 4, 5, 6, 7]) =>
+  idxs.map(i => fmtTime(chukkaStartMin(i, startMin, roll)));
 
 // Even out the two teams in each chukka by total player handicap. Because every
 // player is kept on one shirt colour all evening (and the first four are seeded
@@ -753,8 +785,9 @@ function rebalanceChukkaTeams(chukkas) {
 }
 
 // Build a full evening schedule from the roster
-function buildSchedule(players, startMin, maxPerTeam = 4) {
+function buildSchedule(players, startMin, maxPerTeam = 4, roll = null) {
 if (players.length === 0) return null;
+roll = roll && roll.after && roll.after.length ? roll : null;
 
 // Per-chukka slot cap = teams of at most `maxPerTeam` a side (4 on grass, 3 in
 // the arena). Shadows the module default within this function so all the sizing
@@ -822,12 +855,14 @@ const windowOf = (player) => {
   let from = 0;
   if (player.availableFrom) {
     const t = parseTime(player.availableFrom);
-    if (t !== null) from = Math.max(0, Math.ceil((t - startMin) / CHUKKA_INTERVAL_MIN));
+    // The first chukka that starts at or after they arrive (rolls included).
+    if (t !== null) { from = 0; while (from < 24 && chukkaStartMin(from, startMin, roll) < t) from++; }
   }
   let to = numChukkas - 1;
   if (player.availableTo) {
     const t = parseTime(player.availableTo);
-    if (t !== null) to = Math.min(numChukkas - 1, Math.floor((t - startMin) / CHUKKA_INTERVAL_MIN));
+    // The last chukka that starts by the time they leave.
+    if (t !== null) { let last = -1; while (last + 1 < numChukkas && chukkaStartMin(last + 1, startMin, roll) <= t) last++; to = last; }
   }
   return { from, to, count: Math.max(0, to - from + 1) };
 };
@@ -1170,7 +1205,7 @@ const chukkas = chukkaPlayers.map((inChukka, c) => {
   return {
     idx: c,
     number: c + 1,
-    time: chukkaTime(c, startMin),
+    time: chukkaTime(c, startMin, roll),
     isEarly: c < numChukkas / 2,
     teamA, teamB, sumA, sumB,
     playerCount: n,
@@ -1180,7 +1215,8 @@ const chukkas = chukkaPlayers.map((inChukka, c) => {
 // Even out the teams in any lopsided chukka (see rebalanceChukkaTeams).
 rebalanceChukkaTeams(chukkas);
 
-return { chukkas, numChukkas, totalSlots: totalRequested, unplaced: [], capped, reduced };
+return { chukkas, numChukkas, totalSlots: totalRequested, unplaced: [], capped, reduced,
+  ...(roll ? { roll: { after: roll.after, mins: roll.mins } } : {}) };
 }
 
 // Setting where a ground is: stand on it and tap, or paste the link from
@@ -1320,6 +1356,9 @@ export default function PoloChukkas() {
   // Which ground each day's chukkas are played on — captain-selectable from
   // GROUND_OPTIONS, persisted per day, shown on the chukka table and exports.
   const [grounds, setGrounds] = useState(() => Object.fromEntries(DAY_KEYS.map(k => [k, ''])));
+  // The captain's arena roll for each day (see ARENA_ROLL_DEFAULT), or null
+  // for the usual one. Read only while the day's ground is the Arena.
+  const [arenaRolls, setArenaRolls] = useState(() => Object.fromEntries(DAY_KEYS.map(k => [k, null])));
   // Where each ground is, keyed by its name, so a pin set once serves every
   // day and every fixture that names it. Captain-set; see groundPins.js.
   const [groundPins, setGroundPins] = useState({});
@@ -2453,10 +2492,14 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
           read('roster', dk), read('schedule', dk), read('throwin', dk),
           read('ground', dk), read('booking-closed', dk), read('draw-published', dk),
           read('booking-open', dk), read('cap-off', dk), read('cutoff', dk),
-          read('cap-limit', dk), read('waitlist', dk),
-        ]).then(([r, s, t, g, bc, dp, bo, co, cu, cl, wl]) => ({ dk, r, s, t, g, bc, dp, bo, co, cu, cl, wl }))
+          read('cap-limit', dk), read('waitlist', dk), read('arena-roll', dk),
+        ]).then(([r, s, t, g, bc, dp, bo, co, cu, cl, wl, ar]) => ({ dk, r, s, t, g, bc, dp, bo, co, cu, cl, wl, ar }))
       ));
-      for (const { dk, r, s, t, g, bc, dp, bo, co, cu, cl, wl } of dayReads) {
+      const nextRolls = Object.fromEntries(DAY_KEYS.map(k => [k, null]));
+      for (const { dk, r, s, t, g, bc, dp, bo, co, cu, cl, wl, ar } of dayReads) {
+        try {
+          if (ar?.value) nextRolls[dk] = normaliseRoll(JSON.parse(ar.value));
+        } catch (e) {}
         try {
           if (r?.value) nextRosters[dk] = JSON.parse(r.value);
         } catch (e) {}
@@ -2513,6 +2556,7 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
       setSchedules(nextSchedules);
       setThrowInMins(nextThrowIns);
       setGrounds(nextGrounds);
+      setArenaRolls(nextRolls);
       setManualClosed(nextClosed);
       setManualOpen(nextOpen);
       setCapLifted(nextCapLift);
@@ -2691,11 +2735,11 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
   // values that no longer correspond to a valid option in the updated dropdowns.
   // This prevents the selects showing a stale time that isn't in the option list.
   useEffect(() => {
-    const fromOptions = new Set([0, 1, 2, 3, 4, 5, 6, 7].map(i => fmtTime(throwInMin + i * CHUKKA_INTERVAL_MIN)));
-    const toOptions   = new Set([0, 1, 2, 3, 4, 5, 6, 7].map(i => fmtTime(throwInMin + i * CHUKKA_INTERVAL_MIN)));
+    const fromOptions = new Set(availTimes(throwInMin, rollFor()));
+    const toOptions   = new Set(availTimes(throwInMin, rollFor()));
     if (availableFrom && !fromOptions.has(availableFrom)) setAvailableFrom('');
     if (availableTo   && !toOptions.has(availableTo))     setAvailableTo('');
-  }, [throwInMin]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [throwInMin, activeDay, grounds[activeDay], arenaRolls[activeDay]]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ── Chukkas — day-aware save helpers ─────────────────────────────────
   const saveRoster = async (newPlayers, dayKey = activeDay) => {
@@ -2757,6 +2801,72 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
     try { await window.storage.delete(storageKey('cutoff', dayKey), true); } catch (e) {}
   };
 
+  // ── Arena or grass ───────────────────────────────────────────────────────
+  // The day's ground decides two things beyond the team size: the arena roll
+  // (ARENA_ROLL_DEFAULT) and which handicap a rider plays off. A player record
+  // may carry an arena handicap beside the ordinary (grass) one; on an Arena
+  // day the draw and the roster use it, and a rider with none set keeps the
+  // handicap they booked with. Nothing is written to the roster entries, so
+  // putting the day back on grass puts the grass handicaps back.
+  const isArenaDay = (dk = activeDay) => isArenaGround(grounds[dk]);
+  const rollOn = (groundVal, cfg) => {
+    if (!isArenaGround(groundVal)) return null;
+    const r = cfg || ARENA_ROLL_DEFAULT;
+    return r.after && r.after.length ? r : null;
+  };
+  const rollFor = (dk = activeDay) => rollOn(grounds[dk], arenaRolls[dk]);
+  const recordForEntry = (entry) => {
+    if (!entry) return null;
+    const byId = entry.playerId && playerDb.find(r => r.id === entry.playerId);
+    if (byId) return byId;
+    const key = (entry.name || '').trim().toLowerCase();
+    return key ? (playerDb.find(r => (r.name || '').trim().toLowerCase() === key) || null) : null;
+  };
+  const arenaHcapOf = (rec) => {
+    const a = rec && rec.arenaHandicap;
+    return a === null || a === undefined || a === '' || !Number.isFinite(Number(a)) ? null : Number(a);
+  };
+  // The handicap a roster entry plays off on that ground.
+  const handicapOn = (entry, arena) => {
+    if (!arena) return entry.handicap;
+    const a = arenaHcapOf(recordForEntry(entry));
+    return a === null ? entry.handicap : a;
+  };
+  const groundHandicap = (entry, dk = activeDay) => handicapOn(entry, isArenaDay(dk));
+  const withGroundHandicaps = (list, dk = activeDay) => {
+    if (!isArenaDay(dk)) return list;
+    return (list || []).map(p => { const h = handicapOn(p, true); return h === p.handicap ? p : { ...p, handicap: h }; });
+  };
+  // Bring a saved draw into line with the day's ground: the times (a roll on
+  // the arena, none on grass) and every rider's handicap, with the team sums
+  // worked out again. Who plays when, and on which side, is left alone.
+  const reground = (sched, dk, groundVal, rollCfg, startMin = throwInMins[dk]) => {
+    if (!sched || !sched.chukkas) return sched;
+    const arena = isArenaGround(groundVal);
+    const roll = rollOn(groundVal, rollCfg);
+    const roster = rosters[dk] || [];
+    const hOf = (p) => handicapOn(roster.find(r => r.id === p.id) || p, arena);
+    const sum = (team) => team.reduce((t, p) => t + (Number(p.handicap) || 0), 0);
+    const chukkas = sched.chukkas.map(ck => {
+      const teamA = ck.teamA.map(p => ({ ...p, handicap: hOf(p) }));
+      const teamB = ck.teamB.map(p => ({ ...p, handicap: hOf(p) }));
+      return { ...ck, time: chukkaTime(ck.idx, startMin, roll), teamA, teamB, sumA: sum(teamA), sumB: sum(teamB) };
+    });
+    const { roll: _old, ...rest } = sched;
+    return { ...rest, chukkas, ...(roll ? { roll: { after: roll.after, mins: roll.mins } } : {}) };
+  };
+  // Move, add, lengthen or take away the day's arena roll.
+  const applyArenaRoll = async (cfg, dayKey = activeDay) => {
+    const next = normaliseRoll(cfg);
+    setArenaRolls(prev => ({ ...prev, [dayKey]: next }));
+    try {
+      if (next) await window.storage.set(storageKey('arena-roll', dayKey), JSON.stringify(next), true);
+      else await window.storage.delete(storageKey('arena-roll', dayKey), true);
+    } catch (e) {}
+    const existing = schedules[dayKey];
+    if (existing && existing.chukkas) saveSchedule(reground(existing, dayKey, grounds[dayKey], next), dayKey);
+  };
+
   const applyThrowIn = async (hhmm, dayKey = activeDay) => {
     const parsed = parseTime(hhmm);
     if (parsed === null) return false;
@@ -2766,7 +2876,7 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
     if (existing && existing.chukkas) {
       saveSchedule({
         ...existing,
-        chukkas: existing.chukkas.map(ck => ({ ...ck, time: chukkaTime(ck.idx, parsed) })),
+        chukkas: existing.chukkas.map(ck => ({ ...ck, time: chukkaTime(ck.idx, parsed, rollFor(dayKey)) })),
       }, dayKey);
     }
     return true;
@@ -2775,6 +2885,11 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
   const applyGround = async (val, dayKey = activeDay) => {
     setGrounds(prev => ({ ...prev, [dayKey]: val }));
     try { await window.storage.set(storageKey('ground', dayKey), val, true); } catch (err) {}
+    // Onto or off the arena: the draw's times and handicaps follow the ground.
+    const existing = schedules[dayKey];
+    if (existing && existing.chukkas && isArenaGround(val) !== isArenaGround(grounds[dayKey])) {
+      saveSchedule(reground(existing, dayKey, val, arenaRolls[dayKey]), dayKey);
+    }
   };
 
   // --- Where the grounds are (see groundPins.js) ---
@@ -3148,7 +3263,7 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
   // --- Player database (captain-managed) ---
   const PLAYER_TYPES = ['Member', 'Associate', 'Guest'];
   const blankPlayer = () => ({
-    id: '', name: '', handicap: '', email: '', mobile: '',
+    id: '', name: '', handicap: '', arenaHandicap: '', email: '', mobile: '',
     type: 'Member', membership: 'none', military: false, unit: '', rank: '', active: true,
     subsidies: [], notes: '',
     // From the club's membership database: its member number, the category
@@ -3237,7 +3352,7 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
     setPdbError('');
     // `isAdmin` on the draft is the Admin switch, read from the admins list —
     // it is not a field of the record and is not saved with it.
-    setPlayerEditor({ ...blankPlayer(), ...p, handicap: p.handicap == null ? '' : String(p.handicap), isAdmin: isAdminEmail(p.email), uid: p.uid || '', authProviders: p.authProviders || [], linkedBy: p.linkedBy || '' });
+    setPlayerEditor({ ...blankPlayer(), ...p, handicap: p.handicap == null ? '' : String(p.handicap), arenaHandicap: p.arenaHandicap == null ? '' : String(p.arenaHandicap), isAdmin: isAdminEmail(p.email), uid: p.uid || '', authProviders: p.authProviders || [], linkedBy: p.linkedBy || '' });
   };
   const savePlayer = async () => {
     const draft = playerEditor || {};
@@ -3250,6 +3365,9 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
       id: draft.id || newPlayerId(),
       name,
       handicap: draft.handicap === '' || draft.handicap == null ? null : Number(draft.handicap),
+      // The arena handicap, used on an Arena day in place of `handicap` (the
+      // grass one). Not set means the player plays off the same in the arena.
+      arenaHandicap: draft.arenaHandicap === '' || draft.arenaHandicap == null ? null : Number(draft.arenaHandicap),
       email,
       mobile: ukPhone(draft.mobile),
       type: draft.type || 'Member',
@@ -3779,7 +3897,8 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
     setAddingTo(null);
     // Arena polo plays 3-a-side, so cap the arena draw at 3 v 3; grass is 4 v 4.
     const maxPerTeam = (ground || '').trim().toLowerCase() === 'arena' ? 3 : 4;
-    const result = buildSchedule(players, throwInMin, maxPerTeam);
+    // On the arena the draw balances on arena handicaps and leaves room for the roll.
+    const result = buildSchedule(withGroundHandicaps(players), throwInMin, maxPerTeam, rollFor());
     saveSchedule(result);
     setTimeout(() => scheduleRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 80);
   };
@@ -4018,8 +4137,11 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
     if (ground) text += `📍 ${ground}${pinOf(ground) ? ` — ${placeUrl(pinOf(ground))}` : ''}\n`;
     text += `\n`;
 
+    const rolls = rollsInDraw(schedule.roll, schedule.numChukkas, throwInMin);
     schedule.chukkas.forEach(ck => {
       const diff = Math.abs(ck.sumA - ck.sumB);
+      const r = rolls.find(x => x.after === ck.number - 1);
+      if (r) text += `🚜 _Arena roll ${r.from}–${r.to}_\n\n`;
       text += `*Chukka ${ck.number} · ${ck.time}*  (${ck.teamA.length}v${ck.teamB.length}`;
       if (ck.playerCount > 0) text += ` · Δ${diff}`;
       text += `)\n`;
@@ -4075,7 +4197,9 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
     let text = `*Tedworth Park Polo Club*\n`;
     text += `_${activeDayConfig.fullLabel} Chukkas — ${dateStr}_\n`;
     if (ground) text += `📍 ${ground}${pinOf(ground) ? ` — ${placeUrl(pinOf(ground))}` : ''}\n`;
-    text += `🐎 Chukkas: ${times}\n\n`;
+    text += `🐎 Chukkas: ${times}\n`;
+    rollsInDraw(schedule.roll, schedule.numChukkas, throwInMin).forEach(r => { text += `🚜 Arena roll after chukka ${r.after}: ${r.from}–${r.to}\n`; });
+    text += `\n`;
     text += '```\n';
     text += header + '\n';
     text += rows.join('\n') + '\n';
@@ -5622,8 +5746,8 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
         fixed: fixedChukkasFor(k), max: maxChukkasFor(k), instructional: !!cfg.instructional,
         // The same "Available from / to" choices as the Chukkas form: a member
         // may start up to three chukkas in and leave from the fifth on.
-        fromTimes: (captainMode ? [0, 1, 2, 3, 4, 5, 6, 7] : [0, 1, 2, 3]).map(i => fmtTime(startMin + i * CHUKKA_INTERVAL_MIN)),
-        toTimes: (captainMode ? [0, 1, 2, 3, 4, 5, 6, 7] : [4, 5, 6, 7]).map(i => fmtTime(startMin + i * CHUKKA_INTERVAL_MIN)),
+        fromTimes: (captainMode ? [0, 1, 2, 3, 4, 5, 6, 7] : [0, 1, 2, 3]).map(i => chukkaTime(i, startMin, rollFor(k))),
+        toTimes: (captainMode ? [0, 1, 2, 3, 4, 5, 6, 7] : [4, 5, 6, 7]).map(i => chukkaTime(i, startMin, rollFor(k))),
         status, reason: hBlock || (block ? bookingClosedReason(k) : ''),
         entry, waitPlace: wIdx + 1, slots: entry && showDraw ? mySlots(schedules[k], entry.id) : [],
         players: roster.length, chukkasAsked: roster.reduce((sum, e) => sum + (Number(e.chukkas) || 0), 0),
@@ -5806,8 +5930,8 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
       from: e && e.availableFrom && startMin != null && e.availableFrom !== fmtTime(startMin) ? e.availableFrom : '',
       to: (e && e.availableTo) || '', noConsecutive: !!(e && e.noConsecutive),
       fixed: DAY_CONFIG[k] ? fixedChukkasFor(k) : null, max: DAY_CONFIG[k] ? maxChukkasFor(k) : 4, instructional: !!cfg.instructional,
-      fromTimes: startMin == null ? [] : (captainMode ? [0, 1, 2, 3, 4, 5, 6, 7] : [0, 1, 2, 3]).map(i => fmtTime(startMin + i * CHUKKA_INTERVAL_MIN)),
-      toTimes: startMin == null ? [] : (captainMode ? [0, 1, 2, 3, 4, 5, 6, 7] : [4, 5, 6, 7]).map(i => fmtTime(startMin + i * CHUKKA_INTERVAL_MIN)),
+      fromTimes: startMin == null ? [] : (captainMode ? [0, 1, 2, 3, 4, 5, 6, 7] : [0, 1, 2, 3]).map(i => chukkaTime(i, startMin, rollFor(k))),
+      toTimes: startMin == null ? [] : (captainMode ? [0, 1, 2, 3, 4, 5, 6, 7] : [4, 5, 6, 7]).map(i => chukkaTime(i, startMin, rollFor(k))),
       waitPlace: manageReq.kind === 'waitlist' ? f.place : 0,
     };
   })();
@@ -6698,6 +6822,26 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
           margin-bottom: 14px;
           overflow: hidden;
         }
+        /* The arena roll between two chukkas: a break, not a card. */
+        .arena-roll-row {
+          display: flex;
+          justify-content: space-between;
+          align-items: center;
+          gap: 10px;
+          margin: -4px 0 14px;
+          padding: 8px 14px;
+          border: 1px dashed var(--line);
+          border-radius: 6px;
+          font-size: 12px;
+          letter-spacing: 0.5px;
+          color: var(--muted);
+        }
+        .arena-roll-row span:first-child {
+          text-transform: uppercase;
+          letter-spacing: 1.5px;
+          font-weight: 600;
+          color: var(--gold);
+        }
         .chukka-card.early { border-left: 3px solid var(--burgundy); }
         .chukka-card.late  { border-left: 3px solid var(--gold); }
         .chukka-head {
@@ -7554,9 +7698,12 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
             dayKey={activeDay}
             setDayKey={setActiveDay}
             rosterCounts={Object.fromEntries(DAY_KEYS.map(k => [k, (rosters[k] || []).length]))}
-            players={players}
+            players={withGroundHandicaps(players)}
             schedule={schedule}
             throwInMin={throwInMin}
+            arenaRoll={isArenaDay() ? (arenaRolls[activeDay] || ARENA_ROLL_DEFAULT) : null}
+            onArenaRoll={(r) => applyArenaRoll(r)}
+            rollsInDraw={schedule ? rollsInDraw(schedule.roll, schedule.numChukkas, throwInMin) : []}
             ground={ground}
             groundOptions={GROUND_OPTIONS}
             chukkaTime={chukkaTime}
@@ -7969,6 +8116,14 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
                       title="Where the grounds are"
                       style={{ background: 'transparent', border: '1px solid var(--line)', borderRadius: '4px', padding: '5px 9px', fontSize: '12px', cursor: 'pointer', color: 'var(--muted)' }}
                     >📍 Locations</button>
+                  </div>
+                )}
+                {captainMode && isArenaDay() && (
+                  <div style={{ margin: '10px 0 0' }}>
+                    <ArenaRollPicker roll={arenaRolls[activeDay] || ARENA_ROLL_DEFAULT} onChange={(r) => applyArenaRoll(r)} />
+                    <div style={{ fontSize: '11px', color: 'var(--muted)', textAlign: 'center', marginTop: '6px', lineHeight: 1.4 }}>
+                      On the arena the draw uses each player's arena handicap where their record has one.
+                    </div>
                   </div>
                 )}
                 {captainMode && pinEditor && (
@@ -8407,7 +8562,7 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
                       aria-label="Earliest chukka you can play"
                     >
                       {(captainMode ? [0,1,2,3,4,5,6,7] : [0,1,2,3]).map(i => {
-                        const t = fmtTime(throwInMin + i * CHUKKA_INTERVAL_MIN);
+                        const t = chukkaTime(i, throwInMin, rollFor());
                         return (
                           <option key={t} value={t}>
                             {t}{i === 0 ? ' (throw-in)' : ''}
@@ -8430,7 +8585,7 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
                     >
                       <option value="">Stay until the end</option>
                       {(captainMode ? [0,1,2,3,4,5,6,7] : [4,5,6,7]).map(i => {
-                        const t = fmtTime(throwInMin + i * CHUKKA_INTERVAL_MIN);
+                        const t = chukkaTime(i, throwInMin, rollFor());
                         return (
                           <option key={t} value={t}>
                             {t}
@@ -8661,7 +8816,7 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
                               >▼</button>
                             </div>
                           )}
-                          <div className="handicap-badge">{fmtH(p.handicap)}</div>
+                          <div className="handicap-badge" title={isArenaDay() ? 'Arena handicap' : undefined}>{fmtH(groundHandicap(p))}</div>
                           <div style={{ flex: 1, minWidth: 0 }}>
                             <div style={{ fontWeight: 500, fontSize: '16px', wordBreak: 'break-word' }}>{p.name}</div>
                             <div style={{ fontSize: '12px', color: 'var(--muted)', display: 'flex', alignItems: 'center', gap: '4px', flexWrap: 'wrap' }}>
@@ -8784,7 +8939,7 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
                                 onChange={(e) => updateAvail(p.id, 'availableFrom', e.target.value)}
                               >
                                 {[0, 1, 2, 3, 4, 5, 6, 7].map(j => {
-                                  const t = fmtTime(throwInMin + j * CHUKKA_INTERVAL_MIN);
+                                  const t = chukkaTime(j, throwInMin, rollFor());
                                   return <option key={t} value={t}>{t}{j === 0 ? ' (throw-in)' : ''}</option>;
                                 })}
                               </select>
@@ -8799,7 +8954,7 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
                               >
                                 <option value="">Until the end</option>
                                 {[0, 1, 2, 3, 4, 5, 6, 7].map(j => {
-                                  const t = fmtTime(throwInMin + j * CHUKKA_INTERVAL_MIN);
+                                  const t = chukkaTime(j, throwInMin, rollFor());
                                   return <option key={t} value={t}>{t}</option>;
                                 })}
                               </select>
@@ -8977,7 +9132,8 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
                     <div style={{ fontSize: '13px', color: 'var(--muted)' }}>
                       <span className="display-italic">{schedule.numChukkas} chukkas</span>
                       {' · '}
-                      {chukkaTime(0, throwInMin)} — {chukkaTime(schedule.numChukkas - 1, throwInMin)}
+                      {schedule.chukkas[0]?.time || chukkaTime(0, throwInMin)} — {schedule.chukkas[schedule.numChukkas - 1]?.time || chukkaTime(schedule.numChukkas - 1, throwInMin)}
+                      {rollsInDraw(schedule.roll, schedule.numChukkas, throwInMin).length ? <>{' · '}arena roll after chukka {rollsInDraw(schedule.roll, schedule.numChukkas, throwInMin).map(r => r.after).join(' & ')}</> : null}
                       {' · '}
                       {schedule.totalSlots} player-slots
                       {ground ? <>{' · '}{ground}<GroundPin name={ground} /></> : null}
@@ -9075,8 +9231,16 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
                     const playerIdsInChukka = new Set([...ck.teamA, ...ck.teamB].map(p => p.id));
                     const availableToAdd = players.filter(p => !playerIdsInChukka.has(p.id));
 
+                    const rollHere = rollsInDraw(schedule.roll, schedule.numChukkas, throwInMin).find(r => r.after === ck.number - 1);
                     return (
-                      <div key={ck.idx} className={`chukka-card anim-in ${ck.isEarly ? 'early' : 'late'}`} style={{ animationDelay: `${idx * 0.06}s` }}>
+                      <React.Fragment key={ck.idx}>
+                      {rollHere && (
+                        <div className="arena-roll-row" role="note">
+                          <span>Arena roll</span>
+                          <span>{rollHere.from}–{rollHere.to} · {rollHere.mins} min</span>
+                        </div>
+                      )}
+                      <div className={`chukka-card anim-in ${ck.isEarly ? 'early' : 'late'}`} style={{ animationDelay: `${idx * 0.06}s` }}>
                         <div className="chukka-head">
                           <div>
                             <div className="chukka-num">Chukka {ck.number}</div>
@@ -9166,6 +9330,7 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
                           </div>
                         )}
                       </div>
+                      </React.Fragment>
                     );
                   })}
 
@@ -10830,10 +10995,22 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
                     <input className="input-field" type="text" placeholder="Full name" value={playerEditor.name} onChange={e => setPlayerEditor({ ...playerEditor, name: e.target.value })} style={{ padding: '11px 13px', fontSize: '15px' }} />
                     <div style={{ display: 'flex', gap: '8px' }}>
-                      <select className="input-field select-field" value={playerEditor.handicap} onChange={e => setPlayerEditor({ ...playerEditor, handicap: e.target.value })} style={{ width: '120px', flexShrink: 0, padding: '11px 8px', fontSize: '14px' }}>
-                        <option value="">Handicap…</option>
-                        {HANDICAP_OPTIONS.map(h => <option key={h} value={h}>{h > 0 ? `+${h}` : h}</option>)}
-                      </select>
+                      <label style={{ flex: 1, minWidth: 0 }}>
+                        <span style={{ display: 'block', fontSize: '10px', letterSpacing: '1px', textTransform: 'uppercase', color: 'var(--muted)', marginBottom: '4px' }}>Grass handicap</span>
+                        <select className="input-field select-field" value={playerEditor.handicap} onChange={e => setPlayerEditor({ ...playerEditor, handicap: e.target.value })} style={{ width: '100%', padding: '11px 8px', fontSize: '14px' }}>
+                          <option value="">Handicap…</option>
+                          {HANDICAP_OPTIONS.map(h => <option key={h} value={h}>{h > 0 ? `+${h}` : h}</option>)}
+                        </select>
+                      </label>
+                      <label style={{ flex: 1, minWidth: 0 }}>
+                        <span style={{ display: 'block', fontSize: '10px', letterSpacing: '1px', textTransform: 'uppercase', color: 'var(--muted)', marginBottom: '4px' }}>Arena handicap</span>
+                        <select className="input-field select-field" value={playerEditor.arenaHandicap ?? ''} onChange={e => setPlayerEditor({ ...playerEditor, arenaHandicap: e.target.value })} style={{ width: '100%', padding: '11px 8px', fontSize: '14px' }}>
+                          <option value="">Same as grass</option>
+                          {HANDICAP_OPTIONS.map(h => <option key={h} value={h}>{h > 0 ? `+${h}` : h}</option>)}
+                        </select>
+                      </label>
+                    </div>
+                    <div style={{ display: 'flex', gap: '8px' }}>
                       <select className="input-field select-field" value={playerEditor.membership || 'none'} onChange={e => setPlayerEditor({ ...playerEditor, membership: e.target.value })} style={{ flex: 1, padding: '11px 8px', fontSize: '14px' }}>
                         {MEMBERSHIP_TYPES_2026.map(m => <option key={m.id} value={m.id}>{m.label}</option>)}
                       </select>
@@ -11038,7 +11215,7 @@ const [ponyHire, setPonyHire] = useState(false);  // signup: needs to hire a pon
                       <div key={p.id} onClick={() => openEditPlayer(p)} style={{ border: '1px solid var(--line)', borderRadius: '6px', padding: '12px 14px', background: '#fff', cursor: 'pointer', opacity: p.active === false ? 0.55 : 1 }}>
                         <div style={{ display: 'flex', alignItems: 'baseline', gap: '8px' }}>
                           <span style={{ fontWeight: 600, fontSize: '15px', color: 'var(--ink)' }}>{p.military && p.rank ? <span style={{ fontWeight: 400, color: 'var(--muted)' }}>{p.rank} </span> : null}{p.name}</span>
-                          {p.handicap != null && <span style={{ fontSize: '13px', color: 'var(--muted)' }}>({p.handicap > 0 ? `+${p.handicap}` : p.handicap})</span>}
+                          {p.handicap != null && <span style={{ fontSize: '13px', color: 'var(--muted)' }}>({p.handicap > 0 ? `+${p.handicap}` : p.handicap}{p.arenaHandicap != null && p.arenaHandicap !== '' ? ` · arena ${p.arenaHandicap > 0 ? `+${p.arenaHandicap}` : p.arenaHandicap}` : ''})</span>}
                           <span style={{ marginLeft: 'auto', display: 'flex', gap: '5px' }}>
                             {auth.enabled && isAdminEmail(p.email) && <span title="Admin — runs the club in the app" style={{ fontSize: '9px', fontWeight: 700, letterSpacing: '0.5px', color: 'var(--cream)', background: 'var(--burgundy)', padding: '2px 6px', borderRadius: '3px', textTransform: 'uppercase' }}>Admin</span>}
                             {p.team && <span title={`Team: ${p.team}`} style={{ fontSize: '9px', fontWeight: 700, letterSpacing: '0.5px', color: 'var(--burgundy)', border: '1px solid var(--burgundy)', padding: '2px 6px', borderRadius: '3px', maxWidth: '110px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{p.team}</span>}

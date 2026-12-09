@@ -694,6 +694,23 @@ pony choice whenever the two prices differ.
 `ponySessionRate` on DAY_CONFIG.thu), as Instructional's is, plus the chukka
 fees for a non-member; the military £5 comes off the pony.
 
+**Arena or grass, decided by the day's ground.** When a chukka day's Ground
+is the Arena (`isArenaGround`), two things follow it with no switch to
+remember. **The arena roll**: the surface is rolled part-way through, by
+default after chukka 2 for 15 minutes (`ARENA_ROLL_DEFAULT`); the captain
+moves it, adds a second or takes it away under the Ground picker
+(`ArenaRollPicker.jsx`, per-day key `arena-roll`). Every chukka after a roll
+starts later (`chukkaStartMin`), so the draw's times, the members' Available
+from / to choices, `buildSchedule`'s windows, the WhatsApp text and the
+reminder emails all include it; the draw stores `roll` and shows a roll row
+between the cards (`rollsInDraw`). **Arena handicaps**: a player record may
+carry `arenaHandicap` beside `handicap` (the grass one; "Same as grass" when
+unset, and named in the `savePlayer` whitelist). On an Arena day the roster
+badge, the draw's balancing and the desktop board use it
+(`groundHandicap`, `withGroundHandicaps`); nothing is written to the roster
+entries, and changing the ground on a drawn day re-times the draw and
+re-reads the handicaps without re-drawing it (`reground`).
+
 **Fixtures sort by date within their month** (`fixtureMonths`), so an ad hoc
 fixture added later lands in its place rather than at the bottom. The live
 clubs still append; bringing this back fixes it there too.

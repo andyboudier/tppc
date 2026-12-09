@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useRef } from 'react';
+import ArenaRollPicker from './ArenaRollPicker';
 
 // ── Desktop chukka board ────────────────────────────────────────────────────
 // A three-pane workspace for running a club chukka day on a laptop: the day's
@@ -44,6 +45,9 @@ export default function ChukkaBoard({
   published, setPublished, bookingClosed, manualClosed, toggleManualClosed,
   // Settings
   onThrowIn, onGround,
+  // The arena roll: the day's setting (null off the arena) and the rolls that
+  // fall inside the current draw, each { after, mins, from, to }.
+  arenaRoll = null, onArenaRoll, rollsInDraw = [],
   // Roster edits
   adjustChukkas, removePlayer, toggleVip, toggleNoConsecutive, togglePonyHire,
   movePlayer, sortByChukkas, updateAvail,
@@ -325,8 +329,16 @@ export default function ChukkaBoard({
               {view === 'cards' ? (
                 chukkas.map((ck, idx) => {
                   const diff = Math.abs(ck.sumA - ck.sumB);
+                  const roll = rollsInDraw.find(r => r.after === ck.number - 1);
                   return (
-                    <div key={ck.idx} style={S.card}>
+                    <React.Fragment key={ck.idx}>
+                    {roll && (
+                      <div style={S.roll} role="note">
+                        <b style={S.rollLabel}>Arena roll</b>
+                        <span>{roll.from}–{roll.to} · {roll.mins} min</span>
+                      </div>
+                    )}
+                    <div style={S.card}>
                       <div style={S.cardHead}>
                         <span style={S.ckNo}>Chukka {ck.number}</span>
                         <span style={S.ckTime}>{ck.time}</span>
@@ -385,6 +397,7 @@ export default function ChukkaBoard({
                         ))}
                       </div>
                     </div>
+                    </React.Fragment>
                   );
                 })
               ) : (
@@ -485,9 +498,14 @@ export default function ChukkaBoard({
             </Field>
             <div style={S.hint}>
               {(ground || '').trim().toLowerCase() === 'arena'
-                ? 'The arena draws 3 a side.'
+                ? 'The arena draws 3 a side, on arena handicaps where a player has one.'
                 : 'Grass draws 4 a side.'}
             </div>
+            {arenaRoll && onArenaRoll && (
+              <div style={{ margin: '4px 0 10px' }}>
+                <ArenaRollPicker roll={arenaRoll} onChange={onArenaRoll} compact />
+              </div>
+            )}
             <label style={S.check}>
               <input type="checkbox" checked={!!manualClosed} onChange={toggleManualClosed} style={S.cbox} />
               Close sign-ups — the day is full
@@ -638,6 +656,8 @@ const styles = {
   warn: { marginBottom: 10, padding: '10px 12px', background: '#fdf4e6', border: '1px solid #e8d5a0', borderRadius: 6, fontSize: 12, color: '#8a5a1a', lineHeight: 1.5 },
   warnSub: { fontSize: 11, opacity: 0.85, marginTop: 3 },
 
+  roll: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, margin: '-2px 0 10px', padding: '7px 12px', border: '1px dashed var(--line)', borderRadius: 9, fontSize: 12, color: 'var(--muted)' },
+  rollLabel: { fontSize: 10.5, fontWeight: 700, letterSpacing: '1.4px', textTransform: 'uppercase', color: 'var(--gold)' },
   card: { background: '#fff', border: '1px solid var(--line)', borderRadius: 9, marginBottom: 10 },
   cardHead: { display: 'flex', alignItems: 'center', gap: 9, padding: '8px 13px', borderBottom: '1px solid var(--line)' },
   ckNo: { fontFamily: "'Fraunces', Georgia, serif", fontSize: 15, fontWeight: 600 },
