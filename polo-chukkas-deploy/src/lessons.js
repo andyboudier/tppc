@@ -16,6 +16,13 @@
 // So 09:00–12:00 with an individual lesson at 09:00 still offers 10:00 and
 // 11:00, for an hour or two, as individual or group.
 //
+// Lessons start on the half hour (`LESSON_STEP`) and last whole hours, since
+// the card prices by the hour. On the Arena the surface is rolled for
+// `ARENA_ROLL_MINS` after every lesson (`arenaRoll`, on by default there), so
+// the next lesson cannot start until the roll is done: an hour at 09:00 is
+// followed by 10:30 at the earliest. The roll after the window's last lesson
+// may run past the window's end — it needs the tractor, not the coach.
+//
 // Everything here is pure: no storage, no React, no money. Pricing stays in
 // the app, because each club has its own rate card — Druids sells a
 // semi-private lesson where TPPC sells a group one, and neither uses the
@@ -31,7 +38,41 @@ export const MAX_HOURS = 4;      // longest single booking we will offer
 // eight anywhere else — the same numbers the chukka days cap at.
 export const ARENA_MAX = 6;
 export const FIELD_MAX = 8;
-export const groundCap = (ground) => (String(ground || '').trim().toLowerCase().includes('arena') ? ARENA_MAX : FIELD_MAX);
+export const isArena = (ground) => String(ground || '').trim().toLowerCase().includes('arena');
+export const groundCap = (ground) => (isArena(ground) ? ARENA_MAX : FIELD_MAX);
+
+// Start times every half hour; lessons are still sold by the whole hour.
+export const LESSON_STEP = 30;
+// The arena is rolled after each lesson. A slot on the Arena has it unless
+// the admin switches it off (`arenaRoll: false`); other grounds never do.
+export const ARENA_ROLL_MINS = 15;
+export const lessonRollOn = (slot) => !!slot && isArena(slot.ground) && slot.arenaRoll !== false && !isClubSession(slot);
+export const lessonRoll = (slot) => (lessonRollOn(slot) ? ARENA_ROLL_MINS : 0);
+
+// The roll between slots: why this one cannot go where it is on the Arena —
+// it starts while the lesson before is still being rolled after, or its own
+// roll runs into the next — or null. Slots that genuinely overlap are left to
+// the admin, as they always were (two coaches can share the arena).
+export function rollConflict(slots, slot) {
+  if (!slot || !isArena(slot.ground) || isClubSession(slot)) return null;
+  const a = parseHM(slot.start), b = parseHM(slot.end);
+  if (a === null || b === null) return null;
+  const g = (x) => String((x && x.ground) || '').trim().toLowerCase();
+  for (const o of slots || []) {
+    if (!o || o.id === slot.id || o.date !== slot.date || g(o) !== g(slot) || isClubSession(o)) continue;
+    const oa = parseHM(o.start), ob = parseHM(o.end);
+    if (oa === null || ob === null || (oa < b && a < ob)) continue;
+    if (lessonRollOn(o) && a >= ob && a < ob + ARENA_ROLL_MINS) {
+      const at = Math.ceil((ob + ARENA_ROLL_MINS) / LESSON_STEP) * LESSON_STEP;
+      return `The arena is rolled after the ${o.start}–${o.end} lesson until ${fmtHM(ob + ARENA_ROLL_MINS)}. Start at ${fmtHM(at)} or later, or untick that lesson's roll.`;
+    }
+    if (lessonRollOn(slot) && oa >= b && oa < b + ARENA_ROLL_MINS) {
+      const by = Math.floor((oa - ARENA_ROLL_MINS) / LESSON_STEP) * LESSON_STEP;
+      return `The ${o.start}–${o.end} lesson starts before this one's arena roll is done (${fmtHM(b + ARENA_ROLL_MINS)}). Finish by ${fmtHM(by)}, or untick the roll.`;
+    }
+  }
+  return null;
+}
 
 // ── Times ───────────────────────────────────────────────────────────────────
 
@@ -108,6 +149,7 @@ export const blankSlot = (date) => ({
   group: true,
   minGroup: MIN_GROUP,
   maxGroup: MAX_GROUP,
+  arenaRoll: true,      // only counts on the Arena — see lessonRollOn
   note: '',
   bookings: [],
   waiting: [],
@@ -180,25 +222,26 @@ const spanOf = (start, hours) => {
   const a = parseHM(start);
   return a === null ? null : [a, a + (Number(hours) || 1) * 60];
 };
-const clash = (aStart, aHours, bStart, bHours) => {
+// `pad` is the arena roll: each lesson holds the ground that much longer.
+const clash = (aStart, aHours, bStart, bHours, pad = 0) => {
   const a = spanOf(aStart, aHours), b = spanOf(bStart, bHours);
-  return !!a && !!b && a[0] < b[1] && b[0] < a[1];
+  return !!a && !!b && a[0] < b[1] + pad && b[0] < a[1] + pad;
 };
 export const sameRange = (b, start, hours) => b.start === start && (Number(b.hours) || 1) === Number(hours);
 
-// Every whole-hour sub-range of the window, shortest first at each start —
-// a 2-hour window yields 13:00 1hr, 13:00 2hr, 14:00 1hr. `lengths` limits
-// it to the lengths the club prices.
+// Every whole-hour range in the window, starting on each half hour, shortest
+// first at each start — a 2-hour window from 13:00 yields 13:00 1hr,
+// 13:00 2hr, 13:30 1hr, 14:00 1hr. `lengths` limits it to the lengths the
+// club prices.
 export function sessionOptions(slot, lengths) {
-  const total = windowHours(slot);
-  if (!total || isClubSession(slot)) return [];
-  const startMin = parseHM(slot.start);
+  if (!windowHours(slot) || isClubSession(slot)) return [];
+  const a = parseHM(slot.start), b = parseHM(slot.end);
   const allowed = lengths && lengths.length ? lengths : null;
   const out = [];
-  for (let offset = 0; offset < total; offset++) {
-    for (let hours = 1; hours <= Math.min(total - offset, MAX_HOURS); hours++) {
+  for (let t = a; t + 60 <= b; t += LESSON_STEP) {
+    for (let hours = 1; hours <= MAX_HOURS && t + hours * 60 <= b; hours++) {
       if (allowed && !allowed.includes(hours)) continue;
-      const start = fmtHM(startMin + offset * 60);
+      const start = fmtHM(t);
       out.push({ start, hours, label: rangeLabel(start, hours) });
     }
   }
@@ -227,12 +270,18 @@ export function blockedReason(slot, start, hours, type, rates) {
   const h = Number(hours) || 1;
   if (rates && !hoursOffered(rates, type).includes(h)) return `The club has no ${h}-hour ${type} rate.`;
   if (!sessionOptions(slot).some(o => o.start === start && o.hours === h)) return 'That is outside the slot.';
+  // Joining a group already going takes its range as it stands: the roll was
+  // allowed for when it was booked (or it was booked before there was one).
+  const joining = type === 'group' && groupBookings(slot, start, h).length > 0;
+  const pad = joining ? 0 : lessonRoll(slot);
   for (const b of lessonBookings(slot)) {
     const bh = Number(b.hours) || 1;
-    if (!clash(start, h, b.start, bh)) continue;
-    if (b.type === 'individual') return `Taken — ${b.name || 'someone'} has ${rangeLabel(b.start, bh)}.`;
-    if (type === 'individual') return `Taken — a group has ${rangeLabel(b.start, bh)}.`;
-    if (!sameRange(b, start, h)) return `A group already has ${rangeLabel(b.start, bh)}.`;
+    if (!clash(start, h, b.start, bh, pad)) continue;
+    if (sameRange(b, start, h) && b.type === 'group' && type === 'group') continue;
+    const roll = clash(start, h, b.start, bh) ? '' : ' and the arena roll after it';
+    if (b.type === 'individual') return `Taken — ${b.name || 'someone'} has ${rangeLabel(b.start, bh)}${roll}.`;
+    if (type === 'individual') return `Taken — a group has ${rangeLabel(b.start, bh)}${roll}.`;
+    return `A group already has ${rangeLabel(b.start, bh)}${roll}.`;
   }
   if (type === 'group' && groupBookings(slot, start, h).length >= Math.max(1, Number(slot.maxGroup) || MAX_GROUP)) return 'That group is full.';
   return null;

@@ -273,8 +273,17 @@ is free 09:00 to 12:00 on the Arena" — offered as individual, group or both.
 A booking claims a range inside it and the rest stays open: an individual
 lesson owns its hours (`blockedReason`), a group shares its range only with
 itself and further riders join it up to `maxGroup`, and a second group cannot
-overlap it. So a window of 09:00–12:00 with an individual lesson at 09:00
-still offers 10:00 and 11:00, for an hour or two, as either. `slotOptions`
+overlap it. Lessons start on the half hour (`LESSON_STEP`) and last whole
+hours. **On the Arena the surface is rolled for 15 minutes after every lesson**
+(`ARENA_ROLL_MINS`; `arenaRoll` on the slot, on by default there and a tick box
+in the editor, `lessonRollOn`), so the next lesson cannot start until the roll
+is done: a window of 09:00–12:00 on the Arena with an individual lesson at
+09:00 next offers 10:30 (10:00 on grass, or with the roll off). The roll after
+a window's last lesson may run past the window; joining a group already going
+ignores it. Between slots on the same Arena, the editor refuses one that starts
+inside another's roll (`rollConflict`); slots that really overlap are left to
+the admin, as before. Druids and Vaux, still on the one-lesson-per-slot model,
+take the same roll check and half-hour editor times. `slotOptions`
 gives the card one entry per type with the free ranges (`combos`) and the
 groups that can be joined (`joinable`); the booking sheet has a start and a
 length picker for a fresh booking and a fixed range for a join. (It was
