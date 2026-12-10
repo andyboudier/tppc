@@ -279,6 +279,13 @@ gives the card one entry per type with the free ranges (`combos`) and the
 groups that can be joined (`joinable`); the booking sheet has a start and a
 length picker for a fresh booking and a fixed range for a join. (It was
 "one lesson, booked whole" for a while; the club asked for the hours back.)
+Lessons start on any **half hour** (`START_STEP`); lengths stay whole hours,
+because the card prices hours. **On the arena the ground is rolled for 15
+minutes after every lesson** (`rollOn`, `LESSON_ROLL_MINS`): the next lesson
+cannot start until the roll is done, so after 09:00–10:00 the next start is
+10:30. The roll is on by default when the slot's ground is the Arena; the
+slot editor's tick box sets `roll` either way (null follows the ground), and
+it may run past the end of the window.
 The admin sets the group's minimum and maximum; the ground is the same dropdown as chukkas
 (`GROUND_OPTIONS`) and caps the group at **6 on the Arena, 8 anywhere else**
 (`groundCap`). A group below its minimum is flagged "x of min needed" and the
@@ -325,8 +332,12 @@ evening costs on the Chukkas tab: Instructional is the rate card's flat
 `own` price), Ladies Only is the ordinary tariff for two chukkas. No session price is restated anywhere. The day's `maxHandicap` gate
 applies too. `CLUB_SESSIONS` must stay
 below `DAY_CONFIG`: it reads the start-time constants at load. Druids and Vaux
-ship the same `lessons.js` and `LessonsBoard.jsx` but pass no catalogue, and
-with none the board is exactly as it was.
+pass no catalogue, and with none the board is exactly as it was. Their
+`lessons.js` and `LessonsBoard.jsx` are **not** TPPC's: they are still on the
+one-lesson-per-slot model (booked whole, no lesson waiting list), so a lesson
+change reaches them by port. There the half hours are the slot editor's
+times and the arena roll is checked between slots (`rollClash`) rather than
+inside a window (druids #70, vaux #79).
 
 **No payment is taken in the app yet.** Payment is moving to a Stripe payment
 link; until that is connected a booking is simply accepted, and every booking
