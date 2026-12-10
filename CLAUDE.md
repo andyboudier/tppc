@@ -332,8 +332,12 @@ evening costs on the Chukkas tab: Instructional is the rate card's flat
 `own` price), Ladies Only is the ordinary tariff for two chukkas. No session price is restated anywhere. The day's `maxHandicap` gate
 applies too. `CLUB_SESSIONS` must stay
 below `DAY_CONFIG`: it reads the start-time constants at load. Druids and Vaux
-ship the same `lessons.js` and `LessonsBoard.jsx` but pass no catalogue, and
-with none the board is exactly as it was.
+pass no catalogue, and with none the board is exactly as it was. Their
+`lessons.js` and `LessonsBoard.jsx` are **not** TPPC's: they are still on the
+one-lesson-per-slot model (booked whole, no lesson waiting list), so a lesson
+change reaches them by port. There the half hours are the slot editor's
+times and the arena roll is checked between slots (`rollClash`) rather than
+inside a window (druids #70, vaux #79).
 
 **No payment is taken in the app yet.** Payment is moving to a Stripe payment
 link; until that is connected a booking is simply accepted, and every booking
